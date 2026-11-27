@@ -229,9 +229,10 @@ func TestSitemapSubmissionOnlyQuotes(t *testing.T) {
 	var calls []string
 	baseURL := api(t, func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
-		status := "running"
-		if len(calls) == 1 {
-			status = "awaiting_approval"
+		// The job waits for approval until approve is called.
+		status := "awaiting_approval"
+		if strings.HasSuffix(r.URL.Path, "/approve") {
+			status = "running"
 		}
 		json.NewEncoder(w).Encode(map[string]string{"jobId": "job-1", "status": status})
 	})
@@ -248,7 +249,8 @@ func TestSitemapSubmissionOnlyQuotes(t *testing.T) {
 	if approval.status != 0 {
 		t.Fatalf("approval %+v", approval)
 	}
-	if want := []string{"POST /v1/sitemap", "POST /v1/sitemap/job-1/approve"}; !reflect.DeepEqual(calls, want) {
+	// approve reads the job first, to change nothing if it was approved.
+	if want := []string{"POST /v1/sitemap", "GET /v1/sitemap/job-1", "POST /v1/sitemap/job-1/approve"}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("calls %v, want %v", calls, want)
 	}
 }

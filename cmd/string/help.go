@@ -369,7 +369,7 @@ var commandDocs = map[string]commandDoc{
 			"         · 3 needs a key · 4 out of credit · 7 the wait stopped, and the crawl",
 			"         keeps running",
 		},
-		cost: "submit quotes the crawl for nothing. approve, or submit --approve, starts it\nat the quoted cost, which --budgetUsd caps.",
+		cost: "submit quotes the crawl for nothing. approve, or submit --approve, starts it\nat the quoted cost, which --budgetUsd caps. approve on a crawl already approved,\nor cancel on one already canceled, changes nothing: its JSON says\n\"unchanged\":true.",
 		flags: []flagDoc{
 			{name: "approve", about: "approve the quote at once", scope: " (submit only)"},
 			{name: "wait", about: "wait for the crawl to end: 90s at most under an agent"},

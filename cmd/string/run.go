@@ -124,6 +124,13 @@ type operation struct {
 	approve bool
 	wait    bool
 	job     string
+	// alreadyIn are the job's statuses in which this call would change
+	// nothing, as approving a crawl that runs does, and already says so. The
+	// job is read first, and in one of them the call is not sent and unchanged
+	// is set.
+	alreadyIn []string
+	already   string
+	unchanged bool
 	// changes is set for a call that does something beyond reading, which a
 	// Ctrl-C while it is sent may leave done.
 	changes bool
@@ -906,11 +913,18 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 			return nil, errPaging
 		}
 		methods := map[string]string{"approve": "POST", "status": "GET", "cancel": "DELETE"}
-		path := "/sitemap" + id
-		if action == "approve" {
-			path += "/approve"
+		op := &operation{method: methods[action], path: "/sitemap" + id, output: output, wait: wait, job: parsed.positionals[0], changes: action != "status"}
+		switch action {
+		case "approve":
+			// A crawl that runs or has ended after it ran was approved before.
+			op.path += "/approve"
+			op.alreadyIn = []string{"running", "completed", "token_cap_exceeded"}
+			op.already = "was already approved, so approving it again changes nothing and adds no charge"
+		case "cancel":
+			op.alreadyIn = []string{"canceled"}
+			op.already = "was already canceled, so canceling it again changes nothing"
 		}
-		return &operation{method: methods[action], path: path, output: output, wait: wait, job: parsed.positionals[0], changes: action != "status"}, nil
+		return op, nil
 	case "results", "list":
 		if all && hasLimit {
 			return nil, errors.New("--all reads every page, and --limit one page of N; use one or the other")
@@ -1267,7 +1281,12 @@ func execute(list []string, rt runtime) error {
 	if op.maxTokens > 0 && op.offset > 0 {
 		data, op.fromCopy = readCopy(rt, op.body)
 	}
-	if !op.fromCopy {
+	if len(op.alreadyIn) > 0 {
+		if data, err = caller.alreadyDone(op); err != nil {
+			return err
+		}
+	}
+	if !op.fromCopy && !op.unchanged {
 		if data, err = caller.call(op); err != nil {
 			return err
 		}
@@ -1285,6 +1304,9 @@ func execute(list []string, rt runtime) error {
 	// A wait that failed has its own steps, in its error.
 	var next []nextCommand
 	if op.command == "sitemap" && ended == nil {
+		if op.unchanged {
+			data = withMember(data, "unchanged", true)
+		}
 		next = sitemapNext(op, data, rt.switches)
 		data = withNext(data, next)
 	}
@@ -1445,6 +1467,35 @@ func checkOutput(path string) error {
 		return usage(fmt.Errorf("Can't save to %s: there is no directory %s", path, dir))
 	}
 	return nil
+}
+
+// alreadyDone reads the job that op changes, and when it is already as op
+// would leave it, says so and returns it: op is then not sent, so approving a
+// crawl twice, or canceling it twice, succeeds and changes nothing. It returns
+// nil when op has work to do.
+func (c apiClient) alreadyDone(op *operation) ([]byte, error) {
+	now, err := c.call(&operation{method: "GET", path: "/sitemap/" + encodeURIComponent(op.job)})
+	if err != nil {
+		// The API won't read a job whose approval didn't complete: it answers
+		// 409 and asks for the approval again. Any answer leaves the call to
+		// op, as before the read. No answer at all ends the command here, so
+		// that it doesn't wait out a second request's limit.
+		if asFailure(err).status != 0 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var job struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(now, &job) != nil || !slices.Contains(op.alreadyIn, job.Status) {
+		return nil, nil
+	}
+	op.unchanged = true
+	if !c.rt.json && !c.rt.quiet {
+		fmt.Fprintf(c.rt.stderr, "The crawl %s %s.\n", op.job, op.already)
+	}
+	return now, nil
 }
 
 const crawlPoll = 3 * time.Second

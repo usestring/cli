@@ -174,6 +174,8 @@ string sitemap cancel JOB_ID
 
 `--all` prints every record of every page from `--offset` on, one JSON object a line, so `string sitemap results JOB_ID --all --fields url,statusCode` lists a whole crawl. When a page after the first fails, the error gives the `--offset` that reads on from it. With `-o FILE`, the file is written once every page is read.
 
+`approve` on a crawl that was already approved, which runs or has ended, and `cancel` on one already canceled, send nothing that changes it and succeed with the job as it is: its JSON gains `"unchanged":true`, and stderr says so. So running either again, as after a stopped wait, adds no charge.
+
 A sitemap answer's JSON ends with `next_commands` when a step carries the crawl on, and stderr names the first after `next:`. A quote's step approves it, of type `spend`, so it needs the user's go. A running crawl's step waits for it, and a finished one's reads its pages. A page of `results` or `list` with more after it leads to the next page, or, when it was saved with `-o FILE`, to `--all -o FILE`, which writes FILE again with every record from that page on, one JSON object a line.
 
 `--wait` first prints the job and the command that resumes the wait to stderr:
