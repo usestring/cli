@@ -135,10 +135,10 @@ func TestFieldFlagsAreTheAPIFieldsOfTheSameName(t *testing.T) {
 	}
 
 	for list, message := range map[string]string{
-		"sitemap submit https://example.com --max-pages 5": "Did you mean '--maxPages'?",
-		"fetch https://example.com --maxRedirects many":    "--maxRedirects must be an integer",
-		"fetch https://example.com --executeJS=yes":        "--executeJS takes no value, or =true or =false",
-		"search coffee --coordinates {":                    "--coordinates must be JSON",
+		"sitemap submit https://example.com --maxPgaes 5": "Did you mean '--maxPages'?",
+		"fetch https://example.com --maxRedirects many":   "--maxRedirects must be an integer",
+		"fetch https://example.com --executeJS=yes":       "--executeJS takes no value, or =true or =false",
+		"search coffee --coordinates {":                   "--coordinates must be JSON",
 	} {
 		if got := invoke(t, strings.Fields(list), baseURL, "test-key"); got.status != 2 || !strings.Contains(got.errors, message) {
 			t.Errorf("%s: %+v", list, got)
@@ -156,7 +156,7 @@ func TestOutputWritesTheResponseToAFile(t *testing.T) {
 	got := invoke(t, []string{"https://example.com", "-o", path}, baseURL, "test-key")
 
 	saved, err := os.ReadFile(path)
-	if got.status != 0 || got.output != "" || err != nil || string(saved) != "# Example\n" || !strings.Contains(got.errors, "Saved 10 bytes to "+path) {
+	if got.status != 0 || got.output != "" || err != nil || string(saved) != "# Example\n" || got.errors != "saved "+path+" · 10 B · ~3 tokens · example.com\n  outline: 1 # Example\n" {
 		t.Errorf("%+v, saved %q, %v", got, saved, err)
 	}
 }
@@ -185,12 +185,12 @@ func TestSitemapApproveAndWaitFollowTheCrawlToItsEnd(t *testing.T) {
 			value, ok := map[string]string{"STRING_API_KEY": "test-key", "STRING_API_BASE_URL": baseURL}[name]
 			return value, ok
 		},
-		client:   http.DefaultClient,
-		stdin:    strings.NewReader(""),
-		stdout:   &stdout,
-		stderr:   &stderr,
-		sleep:    func(time.Duration) {},
-		progress: true,
+		client: http.DefaultClient,
+		stdin:  strings.NewReader(""),
+		stdout: &stdout,
+		stderr: &stderr,
+		sleep:  func(time.Duration) {},
+		exec:   execCtx{stderrTTY: true},
 	})
 
 	if status != 0 {
@@ -319,7 +319,7 @@ func TestAPIErrorsFailWithoutPrintingTheKey(t *testing.T) {
 	})
 
 	rejected := invoke(t, []string{"fetch", "https://example.com"}, baseURL, "private-key")
-	if rejected.status != 3 || !strings.Contains(rejected.errors, "HTTP 401") || !strings.Contains(rejected.errors, "Next: check STRING_API_KEY") || strings.Contains(rejected.errors, "private-key") {
+	if rejected.status != 3 || !strings.Contains(rejected.errors, "HTTP 401") || !strings.Contains(rejected.errors, "next: check STRING_API_KEY") || strings.Contains(rejected.errors, "private-key") {
 		t.Errorf("rejected %+v", rejected)
 	}
 
@@ -447,7 +447,7 @@ func TestInitInstallsTheSkillForDetectedAgentsOnly(t *testing.T) {
 		stderr:   &stderr,
 	}
 
-	if status := run([]string{"init"}, rt); status != 0 {
+	if status := run([]string{"init", "--no-login"}, rt); status != 0 {
 		t.Fatalf("status %d: %s", status, stderr.String())
 	}
 	for _, dir := range []string{".agents/skills", ".claude/skills"} {
@@ -458,7 +458,7 @@ func TestInitInstallsTheSkillForDetectedAgentsOnly(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".cursor")); !os.IsNotExist(err) {
 		t.Errorf("created a skills directory for an agent that is not installed: %v", err)
 	}
-	for _, hint := range []string{"npm install -g @usestring/cli", "string login"} {
+	for _, hint := range []string{"which is not on your PATH", "string login"} {
 		if !strings.Contains(stdout.String(), hint) {
 			t.Errorf("output lacks %q:\n%s", hint, stdout.String())
 		}
@@ -470,6 +470,82 @@ func TestInitInstallsTheSkillForDetectedAgentsOnly(t *testing.T) {
 	}
 }
 
+func TestInitAddsTheMCPServerToClaudeCodeAndCodexOnceWithoutAKey(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{".claude", ".codex"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codexConfig := filepath.Join(home, ".codex", "config.toml")
+	existing := "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"npx\""
+	if err := os.WriteFile(codexConfig, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": home, "STRING_API_KEY": "secret-key"}
+	var ran [][]string
+	var stdout, stderr bytes.Buffer
+	rt := runtime{
+		env: func(name string) (string, bool) {
+			value, ok := env[name]
+			return value, ok
+		},
+		lookPath: func(name string) (string, error) {
+			if name == "claude" {
+				return "/opt/bin/claude", nil
+			}
+			return "", os.ErrNotExist
+		},
+		// Like claude mcp add, record the server in Claude Code's user settings.
+		program: func(name string, args ...string) ([]byte, error) {
+			ran = append(ran, append([]string{name}, args...))
+			settings := `{"mcpServers":{"string":{"type":"http","url":"https://mcp.usestring.ai?login"}}}`
+			return nil, os.WriteFile(filepath.Join(home, ".claude.json"), []byte(settings), 0o600)
+		},
+		stdout: &stdout,
+		stderr: &stderr,
+	}
+
+	if status := run([]string{"init", "--no-mcp"}, rt); status != 0 {
+		t.Fatalf("status %d: %s", status, stderr.String())
+	}
+	if got, _ := os.ReadFile(codexConfig); len(ran) > 0 || string(got) != existing {
+		t.Fatalf("--no-mcp ran %q and left Codex's config as %q", ran, got)
+	}
+	for range 2 {
+		if status := run([]string{"init"}, rt); status != 0 {
+			t.Fatalf("status %d: %s", status, stderr.String())
+		}
+	}
+	add := []string{"/opt/bin/claude", "mcp", "add", "--transport", "http", "--scope", "user", "string", "https://mcp.usestring.ai?login"}
+	if !reflect.DeepEqual(ran, [][]string{add}) {
+		t.Errorf("ran %q, want %q once", ran, add)
+	}
+	want := existing + "\n\n[mcp_servers.string]\nurl = \"https://mcp.usestring.ai?login\"\n"
+	if got, _ := os.ReadFile(codexConfig); string(got) != want {
+		t.Errorf("Codex's config is\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestInitLeavesACodexConfigItCannotExtendUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	// TOML forbids adding [mcp_servers.NAME] to an inline table, and Codex
+	// will not start with a config that does.
+	existing := "mcp_servers = { other = { command = \"npx\" } }\n"
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// So init prints the command for the person to run instead.
+	want := `Add String's MCP server to Codex with: codex mcp add string --url "https://mcp.usestring.ai?login"`
+	if got := addCodexMCP(dir); got != want {
+		t.Errorf("init says\n%s\nwant\n%s", got, want)
+	}
+	if got, _ := os.ReadFile(path); string(got) != existing {
+		t.Errorf("config became %q", got)
+	}
+}
+
 func TestLoginSavesTheReleasedKeyForLaterCommands(t *testing.T) {
 	var tokenAnswers []string
 	var fetchAuthorization string
@@ -477,7 +553,7 @@ func TestLoginSavesTheReleasedKeyForLaterCommands(t *testing.T) {
 		r.ParseForm()
 		switch r.URL.Path {
 		case "/oauth/device_authorization":
-			if r.Form.Get("client_id") != "test-client" || !strings.Contains(r.Form.Get("scope"), "web_access") {
+			if r.Form.Get("client_id") != "test-client" || !strings.Contains(r.Form.Get("scope"), "email") {
 				t.Errorf("device authorization form %v", r.Form)
 			}
 			io.WriteString(w, `{"device_code":"device-1","user_code":"ABCD-EFGH","verification_uri":"https://example.test/device","verification_uri_complete":"https://example.test/device?code=ABCD-EFGH","expires_in":600,"interval":5}`)
@@ -526,12 +602,13 @@ func TestLoginSavesTheReleasedKeyForLaterCommands(t *testing.T) {
 		sleep:   func(d time.Duration) { waits = append(waits, d) },
 	}
 
-	// Without a terminal, login hands back the link at once and --poll finishes.
+	// Without a terminal, login hands back the link at once, opens no
+	// browser, and --poll finishes.
 	if status := run([]string{"login", "--json"}, rt); status != 0 {
 		t.Fatalf("login status %d: %s", status, stderr.String())
 	}
 	started := decode(t, stdout.String()).(map[string]any)
-	if started["user_code"] != "ABCD-EFGH" || started["next"] != "string login --poll" || !reflect.DeepEqual(opened, []string{"https://example.test/device?code=ABCD-EFGH"}) {
+	if started["user_code"] != "ABCD-EFGH" || started["next"] != "string login --poll --json" || len(opened) > 0 {
 		t.Errorf("output %q, opened %v", stdout.String(), opened)
 	}
 	pendingFile := filepath.Join(home, ".config", "string", "pending.json")
@@ -558,7 +635,7 @@ func TestLoginSavesTheReleasedKeyForLaterCommands(t *testing.T) {
 		t.Errorf("fetch status %d, authorization %q: %s", status, fetchAuthorization, stderr.String())
 	}
 	stdout.Reset()
-	if status := run([]string{"whoami"}, rt); status != 0 || !strings.Contains(stdout.String(), path) {
+	if status := run([]string{"whoami", "--offline"}, rt); status != 0 || !strings.Contains(stdout.String(), path) {
 		t.Errorf("whoami status %d: %s", status, stdout.String())
 	}
 	if status := run([]string{"logout"}, rt); status != 0 {
@@ -574,7 +651,7 @@ func TestLoginSavesTheReleasedKeyForLaterCommands(t *testing.T) {
 
 	stderr.Reset()
 	tokenAnswers = []string{`{"error":"access_denied"}`}
-	rt.terminal = true
+	rt.exec.stdinTTY, rt.exec.stdoutTTY = true, true
 	if status := run([]string{"login"}, rt); status != 3 || !strings.Contains(stderr.String(), "Sign-in was denied") {
 		t.Errorf("denied login status %d: %s", status, stderr.String())
 	}
@@ -637,7 +714,7 @@ func TestIntegrationsListAndRunTakeTheInputFieldsAsFlags(t *testing.T) {
 	expectJSON(t, posts[0], `{"post":"1xapaw7","maxPages":2,"flairs":["News","Help"]}`)
 	expectJSON(t, ran.output, `{"envelopeVersion":1,"data":[{"id":"1xapaw7"}],"failures":[]}`)
 
-	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--max-pages", "2"}, baseURL, "test-key"); got.status != 2 || !strings.Contains(got.errors, "Did you mean '--maxPages'?") {
+	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--maxPagse", "2"}, baseURL, "test-key"); got.status != 2 || !strings.Contains(got.errors, "Did you mean '--maxPages'?") {
 		t.Errorf("misspelled flag %+v", got)
 	}
 	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--post", "1xapaw7"}, baseURL, ""); got.status != 3 || !strings.Contains(got.errors, "needs a key") {

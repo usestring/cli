@@ -35,7 +35,7 @@ func topupCommand(list []string, rt runtime) error {
 		return usage(err)
 	}
 	if parsed.help {
-		return write(rt.stdout, []byte(help))
+		return write(rt.stdout, []byte(helpFor("topup")))
 	}
 	if _, ok := parsed.value("input"); ok {
 		return usage(errors.New("--input does not apply to topup"))
@@ -49,7 +49,7 @@ func topupCommand(list []string, rt runtime) error {
 			return usage(errors.New("--packPlanId applies only to string topup"))
 		}
 	} else {
-		if err := expectPositionals(parsed.positionals, 0, "string topup [--packPlanId ID]"); err != nil {
+		if err := expectPositionals(parsed.positionals, 0, "string topup [--packPlanId N]"); err != nil {
 			return usage(err)
 		}
 		if wait {
@@ -109,12 +109,9 @@ func checkoutCall(caller apiClient, op *operation) ([]byte, checkoutRequest, err
 // progress line on a terminal. It returns the last answer.
 func waitForCheckout(caller apiClient, data []byte, checkout checkoutRequest) ([]byte, checkoutRequest, error) {
 	poll := &operation{method: "GET", path: "/api/agent/checkout/" + encodeURIComponent(checkout.ID)}
-	shown := false
-	defer func() {
-		if shown {
-			fmt.Fprintln(caller.rt.stderr)
-		}
-	}()
+	resume := caller.rt.suggested("topup", "status", checkout.ID, "--wait")
+	w := newWaiter(caller.rt, caller.rt.clock())
+	defer w.end()
 	for {
 		switch checkout.Status {
 		case "completed":
@@ -122,17 +119,23 @@ func waitForCheckout(caller apiClient, data []byte, checkout checkoutRequest) ([
 		case "expired":
 			return data, checkout, &failure{exit: exitFailure, code: "checkout_expired", message: fmt.Sprintf("The request for %s expired unpaid.", checkoutWhat(checkout)), nextStep: "run `string topup` for a new link"}
 		}
-		if caller.rt.progress {
-			progress := "Waiting for approval until " + checkoutExpiry(checkout, caller.rt.clock())
-			if checkout.Status == "processing" {
-				progress = "Paid; waiting for the payment to clear"
-			}
-			fmt.Fprintf(caller.rt.stderr, "\r\x1b[K%s", progress)
-			shown = true
+		progress := "Waiting for approval until " + checkoutExpiry(checkout, caller.rt.clock())
+		if checkout.Status == "processing" {
+			progress = "Paid; waiting for the payment to clear"
 		}
-		caller.rt.pause(checkoutPoll)
+		w.progress(progress, checkout.Status)
+		w.pause(checkoutPoll)
+		rt, ok := w.next()
+		if !ok {
+			return data, checkout, w.stopped("the link still works until it expires", resume)
+		}
+		next := caller
+		next.rt = rt
 		var err error
-		if data, checkout, err = checkoutCall(caller, poll); err != nil {
+		if data, checkout, err = checkoutCall(next, poll); err != nil {
+			if w.over() {
+				return data, checkout, w.stopped("the link still works until it expires", resume)
+			}
 			return nil, checkout, err
 		}
 	}
@@ -177,7 +180,7 @@ func upgradeCommand(list []string, rt runtime) error {
 		return usage(err)
 	}
 	if parsed.help {
-		return write(rt.stdout, []byte(help))
+		return write(rt.stdout, []byte(helpFor("upgrade")))
 	}
 	if _, ok := parsed.value("input"); ok {
 		return usage(errors.New("--input does not apply to upgrade"))

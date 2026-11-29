@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,33 +20,34 @@ func main() {
 	// A closed pipe (string search ... | head) ends the command quietly with
 	// its status, as the Node CLI does, instead of dying on SIGPIPE.
 	signal.Ignore(syscall.SIGPIPE)
-	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt)
-	go func() {
-		<-interrupts
-		os.Exit(exitInterrupted)
-	}()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// Node's fetch gives up on a response that sends no headers for five
-	// minutes; without this a stalled request would hang forever.
-	transport.ResponseHeaderTimeout = 5 * time.Minute
-	os.Exit(run(os.Args[1:], runtime{
-		env:      os.LookupEnv,
-		lookPath: exec.LookPath,
-		client:   &http.Client{Transport: transport},
-		stdin:    os.Stdin,
-		stdout:   os.Stdout,
-		stderr:   os.Stderr,
-		openURL:  openBrowser,
-		sleep:    time.Sleep,
-		terminal: isTerminal(os.Stdin),
-		progress: isTerminal(os.Stderr),
-	}))
+	// The client has no time limits of its own: runtime.limited sets them on
+	// each request to String, and the updater sets its own on downloads.
+	rt := runtime{
+		env:       os.LookupEnv,
+		lookPath:  exec.LookPath,
+		client:    &http.Client{},
+		stdin:     os.Stdin,
+		stdout:    os.Stdout,
+		stderr:    os.Stderr,
+		openURL:   openBrowser,
+		sleep:     time.Sleep,
+		program:   runProgram,
+		exec:      newExecCtx(os.LookupEnv, os.Stdin, os.Stdout, os.Stderr),
+		spawn:     spawnDetached,
+		interrupt: &interruption{},
+	}
+	stopOnInterrupt(rt.interrupt, os.Stderr)
+	status := run(os.Args[1:], rt)
+	afterCommand(os.Args[1:], rt)
+	os.Exit(status)
 }
 
-func isTerminal(file *os.File) bool {
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+// runProgram runs name with args and returns what it printed. The deadline
+// stops a program that hangs from holding the command that ran it.
+func runProgram(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
 // openBrowser shows link in the default browser. string login prints the link

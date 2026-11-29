@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,14 +32,52 @@ type runtime struct {
 	stderr   io.Writer
 	openURL  func(string) error
 	sleep    func(time.Duration)
-	// terminal is true when a person is at the keyboard, so init can sign in.
-	terminal bool
-	// progress is true when stderr is a terminal, so a long wait can show
-	// how far it has got without cluttering an agent's output.
-	progress bool
+	// program runs another program, such as claude for init, and returns
+	// what it printed.
+	program func(name string, args ...string) ([]byte, error)
+	// exec is where this run happens: which streams are terminals, and
+	// whether a coding agent or a CI job runs it.
+	exec execCtx
 	// json is set by --json: machine-readable output for agents.
 	json bool
-	now  func() time.Time
+	// timeout is --timeout when it was given: how long each request to String
+	// may take, or zero for no limit.
+	timeout *time.Duration
+	// usualLimit is how long a request may take when neither --timeout nor
+	// an agent sets the limit. Zero means requestLimit.
+	usualLimit time.Duration
+	now        func() time.Time
+	// executable gives the path of the running binary, which tells init how
+	// this copy was installed.
+	executable func() (string, error)
+	// spawn starts string update --background from the binary at path, for
+	// the daily update check. When it is nil, as in tests, nothing starts.
+	spawn func(path string) error
+	// versionOf runs the binary at path with --version, as the updater does
+	// to a new release before putting it in place.
+	versionOf func(path string) ([]byte, error)
+	// keys are the release signing keys an update must be signed with: the
+	// ones the build was made with, unless a test gives its own.
+	keys func() ([]ed25519.PublicKey, error)
+	// osHostname gives this machine's hostname, which string login puts in
+	// the name of the key it gets: os.Hostname, unless a test gives its own.
+	osHostname func() (string, error)
+	// interrupt is what a Ctrl-C would leave behind, which commands note
+	// while they wait or send. Tests that don't look at it leave it nil.
+	interrupt *interruption
+	// quiet is -q: no status lines on stderr, only errors and the keyless
+	// allowance.
+	quiet bool
+	// switches are the global switches as given, such as --json, which a
+	// command string suggests repeats.
+	switches []string
+}
+
+func (rt runtime) binary() (string, error) {
+	if rt.executable == nil {
+		return os.Executable()
+	}
+	return rt.executable()
 }
 
 func (rt runtime) pause(d time.Duration) {
@@ -54,174 +95,12 @@ func (rt runtime) clock() time.Time {
 	return rt.now()
 }
 
-const help = `String Web Access CLI
-
-Start here: string fetch and string search work without a key, within a daily
-allowance per IP address. For more, and for request and sitemap, run string
-login, or set STRING_API_KEY to an API key from https://portal.usestring.ai/settings.
-
-Usage:
-  string URL [--FIELD VALUE ...]          the same as string fetch URL
-  string fetch URL [--FIELD VALUE ...]
-  string search QUERY [--FIELD VALUE ...]
-  string request METHOD URL [--body TEXT|--body-file FILE] [--FIELD VALUE ...]
-  string sitemap submit URL [--FIELD VALUE ...] [--approve] [--wait]
-  string sitemap approve JOB_ID [--wait]
-  string sitemap status JOB_ID [--wait]
-  string sitemap results JOB_ID [--limit N] [--offset N]
-  string sitemap list [--limit N] [--offset N]
-  string sitemap cancel JOB_ID
-  string integrations [list [SITE]]
-  string integrations run SITE ACTION [--FIELD VALUE ...]
-  string topup [--packPlanId ID]
-  string topup status ID [--wait]
-  string upgrade [PLAN]
-  string init [--agent NAME[,NAME...]]
-  string login [--with-token | --no-wait | --poll]
-  string logout
-  string whoami
-  string status
-  string --version
-
-Each API request field is a flag spelled exactly as the field, so the API
-reference reads straight onto the command line:
-  string fetch https://example.com --mainContentOnly --countryCode DE
-A boolean flag alone is true, =false turns it off (--solveCaptcha=false), and
-an object or array field takes JSON, or @ and a file path (--jsonSchema @./schema.json).
-string COMMAND --help lists the command's fields.
-
-fetch prints the page as Markdown, unless --format asks for json or raw or a
-field that only JSON carries is set: jsonSchema, screenshot, captureXHR,
-captureIframes, captureCookies or actions. request, search and sitemap print JSON.
---output FILE, or -o FILE, writes the response to FILE instead of stdout.
---input reads more request fields from a JSON object in FILE, or from stdin
-with -; flags win over it.
-sitemap submit only quotes a crawl. --approve starts it at the quoted cost, and
---wait waits for the crawl to end, showing progress on a terminal. Interrupting
-the wait leaves the crawl running; string sitemap status JOB_ID --wait resumes it.
-integrations lists the site integrations, typed actions over one website such
-as reddit post. list SITE shows each action's flags, which are its input fields
-by name, and run calls one: string integrations run reddit post --post URL.
-topup asks for credit and prints a link for a person signed in to String to
-approve and pay within the hour: a top-up on a plan, or a credit pack without
-one. --packPlanId picks the pack by a planId from GET /v1/pricing, Starter's
-if left out. string topup status ID shows where it stands, and --wait waits
-until it is paid or expires. upgrade prints the link to choose a plan, with
-PLAN (starter, growth, scale or volume) preselected.
-
-Without a key, fetch takes --format and --executeJS, and search takes
---language, --dateRange, --sortBy, --safeSearch, --autocorrect and --verbatim.
-Other fields, request and sitemap need a key. What is left of the allowance is
-printed to stderr after each keyless call.
-init installs the string-cli skill for the coding agents found on this machine,
-then signs in when run from a terminal with no key set.
-login signs in through your browser and saves the API key you choose. Without
-a terminal, or with --no-wait, it prints the link and code and exits; string
-login --poll then waits for the approval and saves the key. With --json both
-print JSON. login --with-token reads an API key from stdin, checks it and saves it.
-STRING_API_KEY wins over a saved key; whoami says which one is in use.
-status shows the version and the key in use. With a key it adds the balance
-left, any amount held by running crawls, the plan and its request rate, and
-auto top-up; without one, what the last keyless call left of today's allowance.
-Set STRING_API_BASE_URL only when targeting a different API endpoint.
-Errors go to stderr, with Retry-After, the keyless allowance and x-request-id
-when the API sends them; --json prints them as {"error":{...}} instead.
-
-Exit codes: 0 ok, 1 other failure, 2 bad input, 3 needs a key or the key was
-refused, 4 out of credit, 5 rate limited, 6 upstream failure, 7 timeout,
-130 interrupted.
-`
-
-// commandHelp is each API command's --help: its fields, named as in the API
-// reference it links.
-var commandHelp = map[string]string{
-	"fetch": `Usage:
-  string fetch URL [--FIELD VALUE ...] [--input FILE] [--output FILE]
-  string URL [--FIELD VALUE ...]
-
-Fetches URL and prints the page as Markdown. Each flag is the /fetch request
-field of the same name: https://portal.usestring.ai/docs/api-reference/fetch
-
-  --format json|markdown|raw       the response format
-  --markdownMode readable|full     how much of the page the Markdown keeps
-  --mainContentOnly                drop navigation, headers and footers
-  --executeJS                      render the page in a browser
-  --waitUntil STATE                load, domcontentloaded, networkidle0 or networkidle2
-  --countryCode CC                 the proxy country, such as DE
-  --headers JSON                   request headers as a JSON object
-  --jsonSchema JSON|@./FILE        extract into this JSON Schema (JSON output)
-  --screenshot                     capture a screenshot (JSON output)
-  --actions JSON|@./FILE           browser actions to run (JSON output)
-  --captureXHR [JSON]              return the page's XHR and fetch() calls (JSON output)
-  --captureIframes [JSON]          list the page's iframes (JSON output)
-  --includeIframes                 inline each iframe's content
-  --captureCookies                 return the page's cookies (JSON output)
-  --requireWSS                     require a browser WebSocket fetch path
-  --solveCaptcha=false             fail on a challenge instead of solving it
-  --ignoreCertificateErrors        skip TLS certificate checks
-  --maxRedirects N                 follow at most N redirects
-  --followRedirects=false          return the redirect response itself
-
-Example:
-  string https://example.com --mainContentOnly -o example.md
-`,
-	"request": `Usage:
-  string request METHOD URL [--body TEXT|--body-file FILE] [--FIELD VALUE ...] [--input FILE] [--output FILE]
-
-Sends a POST, PUT or PATCH to URL and prints the JSON response. It takes the
-same fields as string fetch (string fetch --help).
-`,
-	"search": `Usage:
-  string search QUERY [--FIELD VALUE ...] [--input FILE] [--output FILE]
-
-Searches the web and prints the results as JSON. Each flag is the /search
-request field of the same name: https://portal.usestring.ai/docs/api-reference/search
-
-  --engine NAME                    google (the default), duckduckgo, brave or google_ai_mode
-  --searchType TYPE                web, images, videos, shopping, books, places or forums
-  --searchCount N                  how many results, 1 to 300 (--count works too)
-  --page N                         the results page to start from
-  --country CC                     the country to localize results for
-  --language CODE                  the result language, such as en or pt-br
-  --location PLACE                 where to search from, such as London
-  --coordinates JSON               {"latitude":…,"longitude":…,"radius":…}
-  --dateRange RANGE                hour, day, week, month, year, or {"from":…,"to":…}
-  --sortBy relevance|date          the result order
-  --safeSearch                     filter out explicit results
-  --verbatim                       match the query's words exactly
-  --autocorrect=false              search the query as typed
-  --includeOmittedResults          include results hidden as similar
-  --restrictCountry CC             only pages from this country
-  --aiOverview                     wait for the AI Overview too (costs 2x)
-  --format structured|raw          results as JSON, or the results page as HTML
-  --solveCaptcha=false             never solve a captcha for this search
-
-Example:
-  string search "coffee grinders" --dateRange week --searchCount 20
-`,
-	"sitemap": `Usage:
-  string sitemap submit URL [--FIELD VALUE ...] [--approve] [--wait]
-  string sitemap approve JOB_ID [--wait]
-  string sitemap status JOB_ID [--wait]
-  string sitemap results JOB_ID [--limit N] [--offset N]
-  string sitemap list [--limit N] [--offset N]
-  string sitemap cancel JOB_ID
-
-Crawls one site. submit quotes the crawl and costs nothing; approving starts it
-at the quoted cost. Each field flag is the sitemap request field of the same
-name: https://portal.usestring.ai/docs/api-reference/sitemap
-
-  --maxPages N                     pages to crawl, 1 to 10,000 (10 by default)
-  --maxDepth N                     link depth from URL, 1 to 100 (2 by default)
-  --pathPrefix PATH                only URLs whose path starts with PATH
-  --budgetUsd USD                  the spend cap (the quote by default)
-  --useSitemap                     also start from the site's /sitemap.xml
-  --approve                        approve the quote at once (submit only)
-  --wait                           wait for the crawl to end, with progress on a terminal
-
-Example:
-  string sitemap submit https://example.com --maxPages 50 --approve --wait
-`,
+// openLink opens a link string has already printed in the browser, when
+// execCtx says it may.
+func (rt runtime) openLink(link string) {
+	if rt.exec.opensBrowser() && rt.openURL != nil {
+		_ = rt.openURL(link)
+	}
 }
 
 const defaultBaseURL = "https://request.usestring.ai/v1"
@@ -242,6 +121,24 @@ type operation struct {
 	approve bool
 	wait    bool
 	job     string
+	// changes is set for a call that does something beyond reading, which a
+	// Ctrl-C while it is sent may leave done.
+	changes bool
+	// note goes to stderr before the call, as when https:// was added to a URL.
+	note string
+	// line is the command as it was given, global switches included, which a
+	// suggestion repeats.
+	line []string
+	// siteStatus is the status the fetched site answered, from X-Status-Code.
+	siteStatus string
+	// maxTokens and offset are --max-tokens and --offset: the part of the
+	// page to print, in tokens. maxTokens is 0 for all of it.
+	maxTokens, offset int
+	// fromCopy says the page came from its local copy, not a request.
+	fromCopy bool
+	// contentType is the answer's Content-Type, the site's own for --format
+	// raw.
+	contentType string
 }
 
 // args is a parsed command line. Every command takes --help and --input;
@@ -298,6 +195,10 @@ func parseArgs(list []string, options ...string) (args, error) {
 
 func parse(list []string, s spec) (args, error) {
 	options := append(slices.Clone(s.options), "input")
+	known := append(append([]string{"help"}, s.switches...), options...)
+	for field := range s.fields {
+		known = append(known, field)
+	}
 	parsed := args{values: map[string]string{}, switches: map[string]bool{}, fields: map[string]any{}}
 	for i := 0; i < len(list); i++ {
 		arg := list[i]
@@ -310,7 +211,7 @@ func parse(list []string, s spec) (args, error) {
 			return parsed, nil
 		case len(arg) > 1 && arg[0] == '-' && arg[1] != '-':
 			first, _ := utf8.DecodeRuneInString(arg[1:])
-			return args{}, unknownOption("-"+string(first), s)
+			return args{}, unknownOption("-"+string(first), known)
 		case len(arg) > 2 && strings.HasPrefix(arg, "--"):
 			name, value, inline := arg[2:], "", false
 			if eq := strings.IndexByte(arg[2:], '='); eq > 0 {
@@ -319,6 +220,13 @@ func parse(list []string, s spec) (args, error) {
 			raw := "--" + name
 			if field, ok := s.aliases[name]; ok {
 				name = field
+			}
+			// Each flag takes its camelCase, kebab-case and snake_case
+			// spellings: --main-content-only is --mainContentOnly.
+			if !slices.Contains(known, name) {
+				if spelled, ok := spelledAs(name, known); ok {
+					name = spelled
+				}
 			}
 			takeValue := func() (string, error) {
 				if inline {
@@ -374,7 +282,7 @@ func parse(list []string, s spec) (args, error) {
 				}
 				parsed.fields[name] = value
 			default:
-				return args{}, unknownOption(raw, s)
+				return args{}, unknownOption(raw, known)
 			}
 		default:
 			parsed.positionals = append(parsed.positionals, arg)
@@ -437,12 +345,12 @@ func jsonValue(raw, value string) (any, error) {
 	return json.RawMessage(bytes.TrimSpace(source)), nil
 }
 
-func unknownOption(raw string, s spec) error {
-	// Flags are spelled as the API's fields, so --max-pages means --maxPages.
-	squash := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, "-", "")) }
-	for name := range s.fields {
-		if squash(name) == squash(strings.TrimPrefix(raw, "--")) {
-			return fmt.Errorf("Unknown option '%s'. Did you mean '--%s'? Flags are spelled exactly as the API's fields.", raw, name)
+// unknownOption is the error for a flag the command doesn't take, naming
+// the one of known it is a near miss of.
+func unknownOption(raw string, known []string) error {
+	if strings.HasPrefix(raw, "--") {
+		if guess, ok := nearest(strings.TrimPrefix(raw, "--"), known); ok {
+			return fmt.Errorf("Unknown option '%s'. Did you mean '--%s'?", raw, guess)
 		}
 	}
 	quoted, _ := json.Marshal(raw)
@@ -591,10 +499,21 @@ func fetchFormat(value string) (string, error) {
 }
 
 func formatFor(body map[string]any, fallback string) (string, error) {
-	if format := field(body, "format"); format != nil {
-		return fetchFormat(jsString(format))
+	format := field(body, "format")
+	if format == nil {
+		return fallback, nil
 	}
-	return fallback, nil
+	chosen, err := fetchFormat(jsString(format))
+	if err != nil || chosen == "json" {
+		return chosen, err
+	}
+	// A field that only JSON carries would be dropped from any other format.
+	for _, name := range jsonOnlyFields {
+		if jsTruthy(field(body, name)) {
+			return "", fmt.Errorf("--%s comes back only in JSON, so --format %s would lose it; drop --format, or use --format json", name, chosen)
+		}
+	}
+	return chosen, nil
 }
 
 // jsonOnlyFields come back only in a JSON response.
@@ -648,6 +567,20 @@ func parseURL(value string) (*url.URL, error) {
 		u.Path = "/"
 	}
 	return u, nil
+}
+
+// targetOf is the URL a command sends: value as given, or with https:// in
+// front when it names no scheme, as example.com doesn't, and then a note that
+// says so.
+func targetOf(value string) (target, note string, err error) {
+	if given := strings.TrimSpace(value); given != "" && !strings.Contains(given, "://") {
+		if target, err = targetURL("https://" + given); err == nil {
+			note = given + " names no scheme, so string uses " + target
+		}
+		return target, note, err
+	}
+	target, err = targetURL(value)
+	return target, "", err
 }
 
 func targetURL(value string) (string, error) {
@@ -731,7 +664,7 @@ var sitemapFields = map[string]kind{
 }
 
 func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output"}, fields: fetchFields})
+	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset"}, fields: fetchFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -752,12 +685,43 @@ func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, err := targetURL(parsed.positionals[0])
+	target, note, err := targetOf(parsed.positionals[0])
 	if err != nil {
 		return nil, err
 	}
 	body["url"], body["method"], body["format"] = target, "GET", format
-	return &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed)}, nil
+	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), note: note}
+	return op, pagesOf(op, parsed)
+}
+
+// pagesOf reads --max-tokens and --offset into op: a part of the page, the
+// size of an agent's reading, in place of all of it.
+func pagesOf(op *operation, parsed args) error {
+	tokens, paged := parsed.values["max-tokens"]
+	offset, hasOffset := parsed.values["offset"]
+	switch {
+	case !paged && hasOffset:
+		return errors.New("--offset needs --max-tokens, which sets the size of each part")
+	case !paged:
+		return nil
+	case op.binary:
+		return errors.New("--max-tokens pages text, not --format raw")
+	case op.output != "":
+		return errors.New("Use --max-tokens to read a page in parts, or -o to save all of it, not both")
+	}
+	n, err := boundedInteger(tokens, "--max-tokens", 1, "positive")
+	if err != nil {
+		return err
+	}
+	op.maxTokens = int(n)
+	if hasOffset {
+		n, err := boundedInteger(offset, "--offset", 0, "nonnegative")
+		if err != nil {
+			return err
+		}
+		op.offset = int(n)
+	}
+	return nil
 }
 
 func requestCommand(list []string, stdin io.Reader) (*operation, error) {
@@ -769,7 +733,7 @@ func requestCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, err
 	}
 	method := strings.ToUpper(parsed.positionals[0])
-	if method != "POST" && method != "PUT" && method != "PATCH" {
+	if !slices.Contains(requestMethods, method) {
 		return nil, errors.New("Request method must be POST, PUT, or PATCH")
 	}
 	text, hasText := parsed.value("body")
@@ -777,12 +741,28 @@ func requestCommand(list []string, stdin io.Reader) (*operation, error) {
 	if hasText && hasFile {
 		return nil, errors.New("Use only one of --body and --body-file")
 	}
+	if input, _ := parsed.value("input"); input == "-" && file == "-" {
+		return nil, errors.New("Only one of --input - and --body-file - can read stdin")
+	}
+	// --body is sent as written, even when it starts with @, but @ and a
+	// file that exists most likely meant --body-file.
+	var warning string
+	if name, ok := strings.CutPrefix(text, "@"); hasText && ok && name != "" {
+		if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			warning = fmt.Sprintf("warning: --body %s sends the text %s; did you mean --body-file %s?", text, text, name)
+		}
+	}
 	body, err := requestFields(parsed, stdin)
 	if err != nil {
 		return nil, err
 	}
 	if hasFile {
-		contents, err := os.ReadFile(file)
+		var contents []byte
+		if file == "-" {
+			contents, err = io.ReadAll(stdin)
+		} else {
+			contents, err = os.ReadFile(file)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -792,19 +772,25 @@ func requestCommand(list []string, stdin io.Reader) (*operation, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, err := targetURL(parsed.positionals[1])
+	target, note, err := targetOf(parsed.positionals[1])
 	if err != nil {
 		return nil, err
 	}
+	note = strings.TrimPrefix(note+"\n"+warning, "\n")
+	note = strings.TrimSuffix(note, "\n")
 	body["url"], body["method"], body["format"] = target, method, format
 	if hasText {
 		body["body"] = text
 	}
-	return &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed)}, nil
+	return &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), changes: true, note: note}, nil
 }
 
+// searchAliases are older names of search's fields, which string help --json
+// lists with each field.
+var searchAliases = map[string]string{"count": "searchCount"}
+
 func searchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output"}, fields: searchFields, aliases: map[string]string{"count": "searchCount"}})
+	parsed, err := parse(list, spec{options: []string{"output"}, fields: searchFields, aliases: searchAliases})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -858,12 +844,12 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 		if err != nil {
 			return nil, err
 		}
-		target, err := targetURL(parsed.positionals[0])
+		target, note, err := targetOf(parsed.positionals[0])
 		if err != nil {
 			return nil, err
 		}
 		body["url"] = target
-		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait}, nil
+		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, changes: true, note: note}, nil
 	}
 	if _, ok := parsed.value("input"); ok {
 		return nil, errors.New("--input applies only to sitemap submit")
@@ -889,7 +875,7 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 		if action == "approve" {
 			path += "/approve"
 		}
-		return &operation{method: methods[action], path: path, output: output, wait: wait, job: parsed.positionals[0]}, nil
+		return &operation{method: methods[action], path: path, output: output, wait: wait, job: parsed.positionals[0], changes: action != "status"}, nil
 	case "results", "list":
 		var query []string
 		if hasLimit {
@@ -931,7 +917,10 @@ func encodeURIComponent(value string) string {
 	return out.String()
 }
 
-func operationFor(command string, list []string, stdin io.Reader) (*operation, error) {
+// operationFor is the request command makes with the arguments in list. For
+// a command string doesn't have, the command meant is suggested with list
+// and switches, the global switches given.
+func operationFor(command string, list, switches []string, stdin io.Reader) (*operation, error) {
 	switch command {
 	case "fetch":
 		return fetchCommand(list, stdin)
@@ -942,7 +931,7 @@ func operationFor(command string, list []string, stdin io.Reader) (*operation, e
 	case "sitemap":
 		return sitemapCommand(list, stdin)
 	}
-	return nil, fmt.Errorf("Unknown command: %s", command)
+	return nil, unknownCommand(command, withSwitches(list, switches))
 }
 
 // decodeText decodes a response body as fetch's Response.text() does:
@@ -968,24 +957,170 @@ func truncateUTF16(text string, limit int) string {
 	return text
 }
 
+// globalSwitches are the switches every command takes, wherever they are on
+// the command line before "--".
+type globalSwitches struct {
+	json       bool   // --json
+	noOpen     bool   // --no-open
+	noInput    bool   // --no-input
+	hasTimeout bool   // --timeout
+	timeout    string // --timeout's value
+	errors     string // --errors's value: json or text
+	quiet      bool   // -q or --quiet
+	// given are the switches as they were given, in order, which a command
+	// string suggests repeats.
+	given []string
+}
+
+// takeGlobalSwitches removes the global switches from the arguments before
+// any "--" and reports which were there.
+func takeGlobalSwitches(list []string) ([]string, globalSwitches) {
+	var found globalSwitches
+	kept := make([]string, 0, len(list))
+	for i := 0; i < len(list); i++ {
+		arg, from := list[i], i
+		if global, ok := flagNamed(arg, []string{"--json", "--no-open", "--no-input", "--yes", "--timeout", "--errors", "--quiet"}); ok {
+			arg = global
+		}
+		switch {
+		case arg == "--":
+			return append(kept, list[i:]...), found
+		case arg == "--json":
+			found.json = true
+		case arg == "--no-open":
+			found.noOpen = true
+		case arg == "--no-input":
+			found.noInput = true
+		case arg == "-q", arg == "--quiet":
+			found.quiet = true
+		case arg == "-y", arg == "--yes":
+			// They confirm what a command would ask before going on. None
+			// asks yet; taking them here lets scripts and agents pass them.
+		case arg == "--timeout":
+			// The next argument is always its value, so a missing one is
+			// reported as a bad duration rather than run as a command.
+			found.hasTimeout, found.timeout = true, ""
+			if i+1 < len(list) {
+				i++
+				found.timeout = list[i]
+			}
+		case strings.HasPrefix(arg, "--timeout="):
+			found.hasTimeout, found.timeout = true, strings.TrimPrefix(arg, "--timeout=")
+		case arg == "--errors":
+			// Its value always follows, as --timeout's does.
+			found.errors = "--errors"
+			if i+1 < len(list) {
+				i++
+				found.errors = list[i]
+			}
+		case strings.HasPrefix(arg, "--errors="):
+			found.errors = strings.TrimPrefix(arg, "--errors=")
+		default:
+			kept = append(kept, arg)
+			continue
+		}
+		found.given = append(found.given, list[from:i+1]...)
+	}
+	return kept, found
+}
+
+// withSwitches is list with switches, the global switches given, put back
+// before any "--": the command as it was given, for a suggestion to repeat
+// so that it runs as this one did.
+func withSwitches(list, switches []string) []string {
+	end := slices.Index(list, "--")
+	if end < 0 {
+		end = len(list)
+	}
+	return slices.Concat(list[:end], switches, list[end:])
+}
+
+// suggested is the command string for args with the global switches given,
+// put back as withSwitches puts them: a command that carries this one on,
+// such as login --poll after login --no-wait, so that it runs as this one
+// did.
+func (rt runtime) suggested(args ...string) string {
+	return commandLine(withSwitches(args, rt.switches))
+}
+
 func run(list []string, rt runtime) int {
-	list, rt.json = takeJSONFlag(list)
+	// A shell asks what can come next on the line it completes, which is
+	// words as typed and not flags for string to act on.
+	if len(list) > 0 && list[0] == "__complete" {
+		completeCommand(list[1:], rt)
+		return 0
+	}
+	list, global := takeGlobalSwitches(list)
+	rt.json, rt.exec.noOpen = global.json, global.noOpen
+	rt.exec.noInput = rt.exec.noInput || global.noInput
+	rt.quiet, rt.switches = global.quiet, global.given
+	// --errors json gives JSON errors, as --json does, and leaves stdout as
+	// it is.
+	jsonErrors := rt.json || global.errors == "json"
+	rt.interrupt.answer(jsonErrors, rt.exec.redraws())
+	if global.errors != "" && global.errors != "json" && global.errors != "text" {
+		return report(rt.stderr, usage(fmt.Errorf("--errors takes json or text, not %q", global.errors)), jsonErrors)
+	}
+	if global.hasTimeout {
+		limit, err := parseTimeout(global.timeout)
+		if err != nil {
+			return report(rt.stderr, usage(err), jsonErrors)
+		}
+		rt.timeout = &limit
+	}
 	if err := execute(list, rt); err != nil {
-		return report(rt.stderr, err, rt.json)
+		return report(rt.stderr, err, jsonErrors)
 	}
 	return 0
 }
 
 func execute(list []string, rt runtime) error {
-	if len(list) == 0 || slices.Contains([]string{"", "--help", "-h", "help"}, list[0]) {
-		return write(rt.stdout, []byte(help))
+	list = helpAnywhere(list)
+	// --help before a command asks for that command's help.
+	if len(list) > 1 && list[0] == "--help" && !strings.HasPrefix(list[1], "-") {
+		list = append(slices.Clone(list[1:]), "--help")
 	}
-	if strings.HasPrefix(list[0], "https://") || strings.HasPrefix(list[0], "http://") {
+	if len(list) == 0 || slices.Contains([]string{"", "--help"}, list[0]) {
+		if rt.json {
+			return helpJSON(rt, nil)
+		}
+		return write(rt.stdout, []byte(rootHelp(rt)))
+	}
+	if list[0] == "help" {
+		rest := list[1:]
+		switch {
+		case rt.json && len(rest) > 0 && helpTopics[rest[0]] != "":
+			return helpJSON(rt, nil)
+		case rt.json:
+			return helpJSON(rt, commandWords(rest))
+		case slices.Contains(rest, "--all"):
+			return write(rt.stdout, []byte(helpAll()))
+		case len(rest) == 0 || strings.HasPrefix(rest[0], "-"):
+			return write(rt.stdout, []byte(rootHelp(rt)))
+		}
+		if topic, ok := helpTopics[list[1]]; ok {
+			return write(rt.stdout, []byte(topic))
+		}
+		if err := unknownTopic(list[1], rt.switches); err != nil {
+			return err
+		}
+		// string help COMMAND is string COMMAND --help.
+		return execute(append(slices.Clone(list[1:]), "--help"), rt)
+	}
+	// A URL, or a word with a dot such as example.com, which no command
+	// has, is fetched.
+	if !strings.HasPrefix(list[0], "-") && (strings.Contains(list[0], "://") || strings.Contains(list[0], ".")) {
 		list = append([]string{"fetch"}, list...)
 	}
+	// With --json, a command's help is its part of string help --json.
+	if rt.json && slices.Contains(beforeDashes(list), "--help") {
+		return helpJSON(rt, commandWords(list))
+	}
 	switch list[0] {
-	case "--version":
+	case "--version", "-v":
 		return write(rt.stdout, []byte("string "+version+"\n"))
+	case "version":
+		return versionCommand(list[1:], rt)
 	case "topup":
 		return topupCommand(list[1:], rt)
 	case "upgrade":
@@ -998,22 +1133,40 @@ func execute(list []string, rt runtime) error {
 		return logoutCommand(list[1:], rt)
 	case "whoami":
 		return whoamiCommand(list[1:], rt)
+	case "skill":
+		return skillCommand(list[1:], rt)
 	case "integrations":
 		return integrationsCommand(list[1:], rt)
+	case "trial":
+		return trialCommand(list[1:], rt)
 	case "status":
 		return statusCommand(list[1:], rt)
+	case "balance":
+		return balanceCommand(list[1:], rt)
+	case "update":
+		return updateCommand(list[1:], rt)
+	case "completion":
+		return completionCommand(list[1:], rt)
 	}
-	op, err := operationFor(list[0], list[1:], rt.stdin)
+	op, err := operationFor(list[0], list[1:], rt.switches, rt.stdin)
 	if err != nil {
 		return usage(err)
 	}
 	if op == nil {
-		if text, ok := commandHelp[list[0]]; ok {
-			return write(rt.stdout, []byte(text))
-		}
-		return write(rt.stdout, []byte(help))
+		return write(rt.stdout, []byte(helpFor(list[0])))
 	}
-	op.command = list[0]
+	op.command, op.line = list[0], withSwitches(list, rt.switches)
+	if op.output != "" && op.output != "-" {
+		if err := checkOutput(op.output); err != nil {
+			return err
+		}
+	}
+	if op.note != "" && !rt.quiet {
+		fmt.Fprintln(rt.stderr, op.note)
+	}
+	if op.command == "fetch" && rt.json && announcing(rt.env) && !rt.quiet {
+		fmt.Fprint(rt.stderr, fetchJSONNotice)
+	}
 	key, err := apiKey(rt.env)
 	if err != nil {
 		return &failure{exit: exitAuth, code: "invalid_key", message: err.Error()}
@@ -1028,13 +1181,24 @@ func execute(list []string, rt runtime) error {
 		return usage(err)
 	}
 	caller := apiClient{rt: rt, base: base, key: key}
-	data, err := caller.call(op)
-	if err != nil {
-		return err
+	started := rt.clock()
+	// The parts of a page after the first come from the local copy the first
+	// part saved, so reading a long page in parts spends one fetch.
+	var data []byte
+	if op.maxTokens > 0 && op.offset > 0 {
+		data, op.fromCopy = readCopy(rt, op.body)
+	}
+	if !op.fromCopy {
+		if data, err = caller.call(op); err != nil {
+			return err
+		}
+		if op.maxTokens > 0 {
+			saveCopy(rt, op.body, data)
+		}
 	}
 	var ended error
 	if op.approve || op.wait {
-		if data, ended = caller.followCrawl(op, data); data == nil {
+		if data, ended = caller.followCrawl(op, data, started); data == nil {
 			return ended
 		}
 	}
@@ -1074,7 +1238,10 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 	if op.body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := c.rt.client.Do(request)
+	if op.changes {
+		defer c.rt.interrupt.note("the request may already have been processed", "")()
+	}
+	response, err := c.rt.send(request)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,6 +1256,12 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	op.siteStatus, op.contentType = response.Header.Get("X-Status-Code"), response.Header.Get("Content-Type")
+	if op.command == "fetch" && announcing(c.rt.env) && !c.rt.quiet {
+		if warning := siteStatusWarning(op.siteStatus, jsString(op.body["url"])); warning != "" {
+			fmt.Fprint(c.rt.stderr, warning)
+		}
+	}
 	if notes := keylessNotes(response.Header); len(notes) > 0 {
 		fmt.Fprintf(c.rt.stderr, "%s\nRan without a key. For more, %s.\n", strings.Join(notes, "\n"), needsKey)
 	}
@@ -1097,6 +1270,17 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 
 // emit writes a response to stdout, or to the --output file.
 func (c apiClient) emit(op *operation, data []byte) error {
+	// Pages are untrusted. On a person's terminal, bytes that aren't text are
+	// refused, and text loses what could take the terminal over; anywhere
+	// else, output goes out as it came.
+	person := c.rt.exec.stdoutTTY && c.rt.exec.agent == "" && (op.output == "" || op.output == "-")
+	if person && op.binary && !textual(op.contentType, data) {
+		media := cmp.Or(strings.TrimSpace(strings.Split(op.contentType, ";")[0]), "no content type")
+		return &failure{exit: exitUsage, code: "invalid_usage", reason: "binary_on_tty", message: fmt.Sprintf("binary content (%s, %s): use -o FILE", media, sizeText(len(data))), nextStep: "run `" + commandLine(append(slices.Clone(op.line), "-o", "page.bin")) + "`"}
+	}
+	if person {
+		op.binary = false
+	}
 	if !op.binary {
 		text := decodeText(data)
 		if !strings.HasSuffix(text, "\n") {
@@ -1104,14 +1288,55 @@ func (c apiClient) emit(op *operation, data []byte) error {
 		}
 		data = []byte(text)
 	}
-	if op.output == "" {
+	fetched := op.command == "fetch"
+	if op.maxTokens > 0 {
+		whole := decodeText(data)
+		part, start, end, next := page(whole, op.maxTokens, op.offset)
+		if person {
+			part = forTerminal(part)
+		}
+		if !strings.HasSuffix(part, "\n") {
+			part += "\n"
+		}
+		if err := write(c.rt.stdout, []byte(part)); err != nil {
+			return err
+		}
+		fmt.Fprint(c.rt.stderr, pageFooter(op.line, len(whole), op.maxTokens, start, end, next, op.fromCopy))
+		return nil
+	}
+	if person {
+		data = []byte(forTerminal(string(data)))
+	}
+	if op.output == "" || op.output == "-" {
+		// Where no person reads stdout at a terminal, a large page's size
+		// comes first, before an agent's runner cuts the output.
+		if fetched && len(data) > largeBody && !c.rt.quiet && !(c.rt.exec.stdoutTTY && c.rt.exec.agent == "") {
+			fmt.Fprint(c.rt.stderr, sizeNotice(c.rt, jsString(op.body["url"]), len(data), op.line))
+		}
 		return write(c.rt.stdout, data)
 	}
 	if err := os.WriteFile(op.output, data, 0o644); err != nil {
 		return err
 	}
-	if !c.rt.json {
-		fmt.Fprintf(c.rt.stderr, "Saved %d bytes to %s\n", len(data), op.output)
+	if !c.rt.json && !c.rt.quiet {
+		status, target := "", ""
+		if fetched {
+			status, target = op.siteStatus, jsString(op.body["url"])
+		}
+		fmt.Fprint(c.rt.stderr, receipt(op.output, data, status, target, fetched && jsString(op.body["format"]) == "markdown"))
+	}
+	return nil
+}
+
+// checkOutput refuses an -o path that can't take a file before any request
+// spends the call: a directory, or a file in a directory that doesn't exist.
+func checkOutput(path string) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return usage(fmt.Errorf("-o %s is a directory; name a file in it, as %s", path, filepath.Join(path, "page.md")))
+	}
+	dir := filepath.Dir(path)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return usage(fmt.Errorf("Can't save to %s: there is no directory %s", path, dir))
 	}
 	return nil
 }
@@ -1120,21 +1345,26 @@ const crawlPoll = 3 * time.Second
 
 // followCrawl carries a sitemap job on from the first response: it approves
 // the quoted job for --approve, then for --wait polls the job until the crawl
-// ends, keeping a progress line on a terminal. It returns the last response.
-func (c apiClient) followCrawl(op *operation, data []byte) ([]byte, error) {
+// ends or the wait's limit passes. The limit counts from started, when the
+// command sent its first request, so the whole command stays within it. It
+// returns the last response.
+func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([]byte, error) {
+	var quote struct {
+		JobID string `json:"jobId"`
+		// The API sends the quote's ceiling as a string, as in "1.05".
+		Cost json.RawMessage `json:"estimatedCostUsd"`
+	}
+	_ = json.Unmarshal(data, &quote)
 	job := op.job
 	if job == "" {
-		var quote struct {
-			JobID string `json:"jobId"`
-		}
-		if err := json.Unmarshal(data, &quote); err != nil || quote.JobID == "" {
+		if quote.JobID == "" {
 			return data, errors.New("The sitemap response named no job")
 		}
 		job = quote.JobID
 	}
 	path := "/sitemap/" + encodeURIComponent(job)
 	if op.approve {
-		approved, err := c.call(&operation{method: "POST", path: path + "/approve"})
+		approved, err := c.call(&operation{method: "POST", path: path + "/approve", changes: true})
 		if err != nil {
 			return nil, err
 		}
@@ -1143,17 +1373,41 @@ func (c apiClient) followCrawl(op *operation, data []byte) ([]byte, error) {
 	if !op.wait {
 		return data, nil
 	}
-	shown := false
-	defer func() {
-		if shown {
-			fmt.Fprintln(c.rt.stderr)
+	// The job and the command that resumes the wait come first, so an agent
+	// or a person stopped partway can pick the crawl up again.
+	resume := c.rt.suggested("sitemap", "status", job, "--wait")
+	first := "job " + job
+	var now struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(data, &now) == nil && now.Status != "" {
+		first += " · " + now.Status
+	}
+	if cost := strings.Trim(string(quote.Cost), `"`); op.approve && cost != "" && cost != "null" {
+		first += " · up to $" + cost
+	}
+	if !c.rt.quiet {
+		fmt.Fprintf(c.rt.stderr, "%s · resume: %s\n", first, resume)
+	}
+	defer c.rt.interrupt.note("the crawl "+job+" keeps running", resume)()
+
+	w := newWaiter(c.rt, started)
+	defer w.end()
+	for last := data; ; {
+		rt, ok := w.next()
+		if !ok {
+			return last, w.stopped("the crawl keeps running", resume)
 		}
-	}()
-	for {
-		status, err := c.call(&operation{method: "GET", path: path})
+		poll := c
+		poll.rt = rt
+		status, err := poll.call(&operation{method: "GET", path: path})
 		if err != nil {
+			if w.over() {
+				return last, w.stopped("the crawl keeps running", resume)
+			}
 			return nil, err
 		}
+		last = status
 		var state struct {
 			Status       string `json:"status"`
 			Pending      int64  `json:"pending"`
@@ -1169,13 +1423,22 @@ func (c apiClient) followCrawl(op *operation, data []byte) ([]byte, error) {
 		case "canceled":
 			return status, &failure{exit: exitFailure, code: "crawl_canceled", message: "The crawl was canceled."}
 		case "awaiting_approval":
-			return status, &failure{exit: exitUsage, code: "awaiting_approval", message: "The crawl is waiting for approval.", nextStep: "run `string sitemap approve " + job + " --wait`"}
+			approve := withSwitches([]string{"sitemap", "approve", job, "--wait"}, c.rt.switches)
+			line := commandLine(approve)
+			return status, &failure{exit: exitUsage, code: "awaiting_approval", message: "The crawl is waiting for approval.", nextStep: "run `" + line + "`",
+				next: []nextCommand{{Type: stepFix, Command: line, Argv: append([]string{"string"}, approve...), Why: "starts the crawl at its quoted cost, which needs the user's go"}}}
+		case "running":
+		default:
+			// Waiting on a status string doesn't know could last forever.
+			message := fmt.Sprintf("Stopped waiting: the crawl's status is %q, which string doesn't know.", state.Status)
+			if state.Status == "" {
+				message = "Stopped waiting: the answer gave the crawl no status."
+			}
+			return status, &failure{exit: exitTimeout, code: "wait_timeout", message: message, nextStep: "run `" + resume + "`"}
 		}
-		if c.rt.progress {
-			fmt.Fprintf(c.rt.stderr, "\r\x1b[KCrawling: %d pages done, %d queued", state.Processed, state.Pending)
-			shown = true
-		}
-		c.rt.pause(crawlPoll)
+		w.progress(fmt.Sprintf("Crawling: %d pages done, %d queued", state.Processed, state.Pending),
+			fmt.Sprintf("running · %s done, %s queued", count(state.Processed, "page"), thousands(state.Pending)))
+		w.pause(crawlPoll)
 	}
 }
 
