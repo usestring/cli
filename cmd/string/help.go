@@ -726,11 +726,17 @@ var helpTopics = map[string]string{
   3    a key is needed, or the key was refused, or today's keyless allowance
        is used up                           follow next: drop the field, run
                                             string login --json, or ask the user
-  4    out of credit; nothing was charged   tell the user
+  4    payment needed: out of credit, or, without a key, a payment per call
+       that string can't make yet. Nothing was charged
+                                            tell the user; without a key,
+                                            follow next
   5    rate limited                         wait for Retry-After, then retry
   6    String failed or didn't answer       retry once
   7    timed out. A wait that stopped leaves its crawl, sign-in or claim
        going                                run the command in next
+  9    reserved for a payment whose outcome is unknown, which may have been
+       charged. string makes no payments yet
+                                            never retry; tell the user
   130  interrupted by Ctrl-C                nothing
 
 With --json, an error is one {"error":{...}} object on stderr, with code,

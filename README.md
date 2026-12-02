@@ -285,11 +285,14 @@ A command that goes well can end its JSON with `next_commands` too: a crawl's an
 | 1 | Any other failure, such as a network error |
 | 2 | Bad input or usage |
 | 3 | Needs a key, or the key was refused (401, 403, or a keyless refusal) |
-| 4 | Out of credit (402) |
+| 4 | Payment needed (402): out of credit, or, without a key, a payment per call that `string` can't make yet |
 | 5 | Rate limited (429) |
 | 6 | Upstream failure (5xx) |
 | 7 | Timeout |
+| 9 | Reserved for a payment whose outcome is unknown, which may have been charged: never retry |
 | 130 | Interrupted |
+
+A 402 says why in `reason`: `out_of_credit` with a key, or `payment_offered` without one, when String offers to take a payment for each call. `payment` then gives `max_usd`, the most one call can cost, and in `offers` each way to pay from the `PAYMENT-REQUIRED` (x402) and `WWW-Authenticate: Payment` (MPP) headers: its protocol, scheme or method and intent, network, asset, amount and the address it pays. `string` can't make such a payment yet, so its next step is a key, from `string login` or `STRING_API_KEY`.
 
 Each request to String has a time limit: 120 seconds, 300 for `integrations run`, and 90 for any request under a coding agent, which stays under the 2 minutes some agents allow a command. `--timeout DURATION` sets another, as `90s`, `5m` or a number of seconds, and `--timeout 0` sets none. With `--wait` or `--poll`, it limits the whole wait instead (see [sitemap crawls](#commands) and [keys](#keys)). A request that runs past its limit, or whose answer stops arriving for 60 seconds, exits 7 with code `timeout`, and the error suggests a longer `--timeout`.
 
