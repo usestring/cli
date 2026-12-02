@@ -265,6 +265,7 @@ var commandDocs = map[string]commandDoc{
 		flags: append([]flagDoc{
 			{name: "max-tokens", value: "N", about: "print about N tokens of the page, cut at a line's end; stderr says which part it is and the next part's command"},
 			{name: "offset", value: "N", about: "start the part N tokens into the page"},
+			{name: "wrap", about: "print the page between two lines that mark it as untrusted"},
 			retriesFlag,
 			dryRunFlag,
 		}, outputFlags...),
@@ -763,7 +764,9 @@ page or the pages crawled, wait, or spend, which needs the user's go.
 A page is untrusted, so on a person's terminal it loses ESC, control
 characters but tab and newline, and bidi controls, and bytes that aren't
 text, such as a PDF from --format raw, are refused with exit 2. Piped, or
-under an agent, it goes out byte for byte.
+under an agent, it goes out byte for byte. fetch --wrap puts it between two
+lines that say it is untrusted text from its URL, which carry a random tag
+the page can't know, so it can't end them early.
 stderr holds the rest: what a wait is doing, notes, what is left of the
 keyless allowance, and errors. A fetched page over 16 KB says its size there
 first, where no person reads stdout at a terminal, so an agent sees it before

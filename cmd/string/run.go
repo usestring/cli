@@ -157,6 +157,9 @@ type operation struct {
 	// dryRun is --dry-run: print the request and what it would cost, and
 	// send nothing.
 	dryRun bool
+	// wrap is fetch's --wrap: print the page between the lines that say it
+	// is untrusted.
+	wrap bool
 	// note goes to stderr before the call, as when https:// was added to a URL.
 	note string
 	// line is the command as it was given, global switches included, which a
@@ -708,7 +711,7 @@ var sitemapFields = map[string]kind{
 }
 
 func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset", "retries"}, switches: []string{"dry-run"}, fields: fetchFields})
+	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset", "retries"}, switches: []string{"dry-run", "wrap"}, fields: fetchFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -734,7 +737,10 @@ func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, err
 	}
 	body["url"], body["method"], body["format"] = target, "GET", format
-	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), dryRun: parsed.switches["dry-run"], note: note}
+	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), dryRun: parsed.switches["dry-run"], wrap: parsed.switches["wrap"], note: note}
+	if op.wrap && op.output != "" && op.output != "-" {
+		return nil, errors.New("--wrap marks the page that string prints, and -o saves the page as it came; use one or the other")
+	}
 	if err := retriesOf(op, parsed); err != nil {
 		return nil, err
 	}
@@ -1302,6 +1308,9 @@ func execute(list []string, rt runtime) (err error) {
 		if op.events {
 			return usage(errors.New("--events prints whole records, and --fields only some fields of one; use one or the other"))
 		}
+		if op.wrap {
+			return usage(errors.New("--wrap marks the page as text to read, and --fields chooses fields of JSON; use one or the other"))
+		}
 		if err := rt.fields.allowsOp(op); err != nil {
 			return err
 		}
@@ -1534,11 +1543,16 @@ func (c apiClient) emit(op *operation, data []byte) error {
 	// refused, and text loses what could take the terminal over; anywhere
 	// else, output goes out as it came.
 	person := c.rt.exec.stdoutTTY && c.rt.exec.agent == "" && (op.output == "" || op.output == "-")
-	if person && op.binary && !textual(op.contentType, data) {
+	if (person || op.wrap) && op.binary && !textual(op.contentType, data) {
 		media := cmp.Or(strings.TrimSpace(strings.Split(op.contentType, ";")[0]), "no content type")
+		if op.wrap {
+			// --wrap marks text, and -o, which it can't go with, saves bytes.
+			line := slices.DeleteFunc(slices.Clone(op.line), func(arg string) bool { _, ok := flagNamed(arg, []string{"--wrap"}); return ok })
+			return &failure{exit: exitUsage, code: "invalid_usage", message: fmt.Sprintf("binary content (%s, %s) is no text for --wrap to mark: use -o FILE without it", media, sizeText(len(data))), nextStep: "run `" + commandLine(append(line, "-o", "page.bin")) + "`"}
+		}
 		return &failure{exit: exitUsage, code: "invalid_usage", reason: "binary_on_tty", message: fmt.Sprintf("binary content (%s, %s): use -o FILE", media, sizeText(len(data))), nextStep: "run `" + commandLine(append(slices.Clone(op.line), "-o", "page.bin")) + "`"}
 	}
-	if person {
+	if person || op.wrap {
 		op.binary = false
 	}
 	if !op.binary {
@@ -1557,6 +1571,9 @@ func (c apiClient) emit(op *operation, data []byte) error {
 		}
 		if !strings.HasSuffix(part, "\n") {
 			part += "\n"
+		}
+		if op.wrap {
+			part = wrapped(part, jsString(op.body["url"]))
 		}
 		if err := write(c.rt.stdout, []byte(part)); err != nil {
 			return err
@@ -1583,6 +1600,9 @@ func (c apiClient) emit(op *operation, data []byte) error {
 	}
 	if person {
 		data = []byte(forTerminal(string(data)))
+	}
+	if op.wrap {
+		data = []byte(wrapped(string(data), jsString(op.body["url"])))
 	}
 	if op.output == "" || op.output == "-" {
 		// Where no person reads stdout at a terminal, a large page's size
