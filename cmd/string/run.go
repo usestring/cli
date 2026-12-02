@@ -154,6 +154,9 @@ type operation struct {
 	// is busy for now or no answer came: --retries, or 2, for fetch and
 	// search, and none for any other call.
 	retries int
+	// dryRun is --dry-run: print the request and what it would cost, and
+	// send nothing.
+	dryRun bool
 	// note goes to stderr before the call, as when https:// was added to a URL.
 	note string
 	// line is the command as it was given, global switches included, which a
@@ -705,7 +708,7 @@ var sitemapFields = map[string]kind{
 }
 
 func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset", "retries"}, fields: fetchFields})
+	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset", "retries"}, switches: []string{"dry-run"}, fields: fetchFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -731,7 +734,7 @@ func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, err
 	}
 	body["url"], body["method"], body["format"] = target, "GET", format
-	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), note: note}
+	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), dryRun: parsed.switches["dry-run"], note: note}
 	if err := retriesOf(op, parsed); err != nil {
 		return nil, err
 	}
@@ -783,7 +786,7 @@ func pagesOf(op *operation, parsed args) error {
 }
 
 func requestCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"body", "body-file", "output"}, fields: fetchFields})
+	parsed, err := parse(list, spec{options: []string{"body", "body-file", "output"}, switches: []string{"dry-run"}, fields: fetchFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -840,7 +843,7 @@ func requestCommand(list []string, stdin io.Reader) (*operation, error) {
 	if hasText {
 		body["body"] = text
 	}
-	return &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), changes: true, note: note}, nil
+	return &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), changes: true, dryRun: parsed.switches["dry-run"], note: note}, nil
 }
 
 // searchAliases are older names of search's fields, which string help --json
@@ -852,7 +855,7 @@ var searchAliases = map[string]string{"count": "searchCount"}
 var searchRecords = map[string]string{"images": "images", "places": "places", "shopping": "products"}
 
 func searchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "limit", "retries"}, fields: searchFields, aliases: searchAliases})
+	parsed, err := parse(list, spec{options: []string{"output", "limit", "retries"}, switches: []string{"dry-run"}, fields: searchFields, aliases: searchAliases})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -864,7 +867,7 @@ func searchCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, err
 	}
 	body["query"] = parsed.positionals[0]
-	op := &operation{method: "POST", path: "/search", body: body, output: parsed.values["output"], flagged: flagged(parsed),
+	op := &operation{method: "POST", path: "/search", body: body, output: parsed.values["output"], flagged: flagged(parsed), dryRun: parsed.switches["dry-run"],
 		records: cmp.Or(searchRecords[jsString(field(body, "searchType"))], "results")}
 	if err := retriesOf(op, parsed); err != nil {
 		return nil, err
@@ -889,7 +892,7 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, nil
 	}
 	action := list[0]
-	parsed, err := parse(list[1:], spec{options: []string{"limit", "offset", "output"}, switches: []string{"approve", "wait", "all", "events"}, fields: sitemapFields})
+	parsed, err := parse(list[1:], spec{options: []string{"limit", "offset", "output"}, switches: []string{"approve", "wait", "all", "events", "dry-run"}, fields: sitemapFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -899,6 +902,10 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 	errPaging := errors.New("--limit and --offset apply to list or results")
 	if all && action != "results" && action != "list" {
 		return nil, errors.New("--all applies to sitemap results or list")
+	}
+	dryRun := parsed.switches["dry-run"]
+	if dryRun && action != "submit" {
+		return nil, errors.New("--dry-run applies only to sitemap submit")
 	}
 	if events {
 		switch output := parsed.values["output"]; {
@@ -941,7 +948,7 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 			return nil, err
 		}
 		body["url"] = target
-		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, events: events, changes: true, note: note}, nil
+		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, events: events, changes: true, dryRun: dryRun, note: note}, nil
 	}
 	if _, ok := parsed.value("input"); ok {
 		return nil, errors.New("--input applies only to sitemap submit")
@@ -1307,7 +1314,8 @@ func execute(list []string, rt runtime) (err error) {
 	if op.note != "" && !rt.quiet {
 		fmt.Fprintln(rt.stderr, op.note)
 	}
-	if op.command == "fetch" && rt.json && announcing(rt.env) && !rt.quiet {
+	// A dry run's --json already gives JSON on stdout.
+	if op.command == "fetch" && rt.json && !op.dryRun && announcing(rt.env) && !rt.quiet {
 		fmt.Fprint(rt.stderr, fetchJSONNotice)
 	}
 	key, err := apiKey(rt.env)
@@ -1324,6 +1332,10 @@ func execute(list []string, rt runtime) (err error) {
 		return usage(err)
 	}
 	caller := apiClient{rt: rt, base: base, key: key}
+	// Whatever would refuse the command has had its say, and nothing is sent.
+	if op.dryRun {
+		return caller.rehearse(op, caller.cost(op))
+	}
 	if op.all {
 		return caller.everyPage(op)
 	}
@@ -1397,15 +1409,9 @@ type apiClient struct {
 // at most, while retryWait says that can help and the request's time limit
 // leaves time for it.
 func (c apiClient) call(op *operation) ([]byte, error) {
-	var body []byte
-	if op.body != nil {
-		var encoded bytes.Buffer
-		encoder := json.NewEncoder(&encoded)
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(op.body); err != nil {
-			return nil, err
-		}
-		body = bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
+	body, err := encodeBody(op)
+	if err != nil {
+		return nil, err
 	}
 	if op.changes {
 		defer c.rt.interrupt.note("the request may already have been processed", "")()
@@ -1416,7 +1422,6 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 	var header http.Header
 	var data []byte
 	for tries := 0; ; tries++ {
-		var err error
 		if header, data, err = c.attempt(op, body, left); err == nil {
 			break
 		}
@@ -1449,6 +1454,42 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 	return data, nil
 }
 
+// encodeBody is op's request body as JSON, with <, > and & as they were
+// written, or nil for a request that has none.
+func encodeBody(op *operation) ([]byte, error) {
+	if op.body == nil {
+		return nil, nil
+	}
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(op.body); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), nil
+}
+
+// newRequest is op's request to String with body, short of the headers send
+// adds.
+func (c apiClient) newRequest(ctx context.Context, op *operation, body []byte) (*http.Request, error) {
+	var payload io.Reader
+	if body != nil {
+		payload = bytes.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, op.method, c.base+op.path, payload)
+	if err != nil {
+		return nil, err
+	}
+	// Any Authorization header, even an empty one, would take the key path.
+	if c.key != "" {
+		request.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request, nil
+}
+
 // attempt sends op's request with body once and reads the answer: within
 // left when it is above 0, or else within the request's own limit.
 func (c apiClient) attempt(op *operation, body []byte, left time.Duration) (http.Header, []byte, error) {
@@ -1459,20 +1500,9 @@ func (c apiClient) attempt(op *operation, body []byte, left time.Duration) (http
 		ctx, cancel = context.WithTimeoutCause(ctx, left, errTookTooLong)
 		defer cancel()
 	}
-	var payload io.Reader
-	if body != nil {
-		payload = bytes.NewReader(body)
-	}
-	request, err := http.NewRequestWithContext(ctx, op.method, c.base+op.path, payload)
+	request, err := c.newRequest(ctx, op, body)
 	if err != nil {
 		return nil, nil, err
-	}
-	// Any Authorization header, even an empty one, would take the key path.
-	if c.key != "" {
-		request.Header.Set("Authorization", "Bearer "+c.key)
-	}
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
 	}
 	response, err := c.rt.send(request)
 	if err != nil {

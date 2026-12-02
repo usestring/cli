@@ -44,6 +44,41 @@ func recordKeyless(rt runtime, header http.Header) {
 	}
 }
 
+// lastKeyless is what recordKeyless kept, or nil when it kept nothing that
+// reads.
+func lastKeyless(env func(string) (string, bool)) *keylessState {
+	path, ok := keylessStatePath(env)
+	if !ok {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var state keylessState
+	if json.Unmarshal(data, &state) != nil {
+		return nil
+	}
+	return &state
+}
+
+// leftToday is what the state says was left of today's keyless allowance,
+// such as "41 requests and 87 credits", or "" when it is from another UTC
+// day than now or says nothing of it.
+func (s *keylessState) leftToday(now time.Time) string {
+	if s == nil || s.At.UTC().Format(time.DateOnly) != now.UTC().Format(time.DateOnly) {
+		return ""
+	}
+	var parts []string
+	if s.RequestsRemaining != nil {
+		parts = append(parts, fmt.Sprintf("%d requests", *s.RequestsRemaining))
+	}
+	if s.CreditsRemaining != nil {
+		parts = append(parts, fmt.Sprintf("%d credits", *s.CreditsRemaining))
+	}
+	return strings.Join(parts, " and ")
+}
+
 func headerCount(header http.Header, name string) *int64 {
 	n, err := strconv.ParseInt(strings.TrimSpace(header.Get(name)), 10, 64)
 	if err != nil {
@@ -131,13 +166,8 @@ func statusCommand(list []string, rt runtime) error {
 			report.RequestsPerSecond = planRate(caller, balance.Plan.Tier)
 		}
 	}
-	if path, ok := keylessStatePath(rt.env); ok && key == "" {
-		if data, err := os.ReadFile(path); err == nil {
-			var state keylessState
-			if json.Unmarshal(data, &state) == nil {
-				report.Keyless = &state
-			}
-		}
+	if key == "" {
+		report.Keyless = lastKeyless(rt.env)
 	}
 	if rt.json {
 		encoded, err := json.Marshal(report)
@@ -245,18 +275,10 @@ func statusText(report statusReport, balance *accountBalance, balanceProblem str
 		line("Balance", "unavailable (%s); see https://portal.usestring.ai/usage", balanceProblem)
 	}
 	if report.Key.Source == "none" {
-		state := report.Keyless
-		if state == nil || state.At.UTC().Format(time.DateOnly) != now.UTC().Format(time.DateOnly) {
+		if left := report.Keyless.leftToday(now); left == "" {
 			line("Keyless", "no keyless call from this machine today; the allowance resets at 00:00 UTC")
 		} else {
-			var parts []string
-			if state.RequestsRemaining != nil {
-				parts = append(parts, fmt.Sprintf("%d requests", *state.RequestsRemaining))
-			}
-			if state.CreditsRemaining != nil {
-				parts = append(parts, fmt.Sprintf("%d credits", *state.CreditsRemaining))
-			}
-			line("Keyless", "%s left today, as of this machine's last keyless call at %s", strings.Join(parts, " and "), clockTime(state.At, now))
+			line("Keyless", "%s left today, as of this machine's last keyless call at %s", left, clockTime(report.Keyless.At, now))
 		}
 	}
 	return out.String()

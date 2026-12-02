@@ -222,6 +222,10 @@ func helpFor(command string) string {
 // retriesFlag is --retries, which fetch and search take.
 var retriesFlag = flagDoc{name: "retries", value: "N", about: "retry up to N times, 2 by default, within --timeout: after a lost connection, a 502, 503 or 504, or a 429 that asks for 10s or less; 0 for none"}
 
+// dryRunFlag is --dry-run, the same on each command that takes it, so that
+// help --json says it once.
+var dryRunFlag = flagDoc{name: "dry-run", about: "print the request, key cut short, and what it would cost; send nothing"}
+
 // outputFlags are the flags of each command that sends one request and prints
 // its response.
 var outputFlags = []flagDoc{
@@ -262,6 +266,7 @@ var commandDocs = map[string]commandDoc{
 			{name: "max-tokens", value: "N", about: "print about N tokens of the page, cut at a line's end; stderr says which part it is and the next part's command"},
 			{name: "offset", value: "N", about: "start the part N tokens into the page"},
 			retriesFlag,
+			dryRunFlag,
 		}, outputFlags...),
 		fields: []flagDoc{
 			{name: "format", value: "json|markdown|raw", about: "the response format"},
@@ -295,12 +300,14 @@ var commandDocs = map[string]commandDoc{
 		examples: []string{
 			`string request POST https://api.example.com/orders --body '{"sku":"A1"}'`,
 			"string request PUT https://api.example.com/items/7 --body-file item.json",
+			"string request PUT https://api.example.com/items/7 --body-file item.json --dry-run",
 		},
 		returns: append([]string{"stdout   the response as JSON"}, exitsOfARequest...),
 		cost:    "Needs a key. Prices: https://docs.usestring.ai/get-started/pricing",
 		flags: append([]flagDoc{
 			{name: "body", value: "TEXT", about: "the request body, as written, @ included"},
 			{name: "body-file", value: "FILE", about: "the request body, read from FILE, or - for stdin"},
+			dryRunFlag,
 		}, outputFlags...),
 		fieldsAs: "fetch",
 		more:     "https://docs.usestring.ai/api-reference/fetch",
@@ -325,6 +332,7 @@ var commandDocs = map[string]commandDoc{
 		flags: append([]flagDoc{
 			{name: "limit", value: "N", about: "print only the first N results; string cuts them, so it works without a key and costs nothing"},
 			retriesFlag,
+			dryRunFlag,
 		}, outputFlags...),
 		fields: []flagDoc{
 			{name: "engine", value: "NAME", about: "google (the default), duckduckgo, brave or google_ai_mode"},
@@ -377,6 +385,7 @@ var commandDocs = map[string]commandDoc{
 		cost: "submit quotes the crawl for nothing. approve, or submit --approve, starts it\nat the quoted cost, which --budgetUsd caps. approve on a crawl already approved,\nor cancel on one already canceled, changes nothing: its JSON says\n\"unchanged\":true.",
 		flags: []flagDoc{
 			{name: "approve", about: "approve the quote at once", scope: " (submit only)"},
+			{name: dryRunFlag.name, about: dryRunFlag.about, scope: " (submit only)"},
 			{name: "wait", about: "wait for the crawl to end: 90s at most under an agent"},
 			{name: "events", about: "print the wait on stdout as it goes, one JSON object a line: job.started, job.progress, and last a result or an error", scope: ", with --wait"},
 			{name: "limit", value: "N", about: "how many results or jobs to show", scope: ", for results and list"},
@@ -394,7 +403,7 @@ var commandDocs = map[string]commandDoc{
 		},
 		more: "https://docs.usestring.ai/api-reference/sitemap",
 		leaves: []leaf{
-			{path: "sitemap submit", args: []string{"URL"}, line: "quote a crawl; --approve starts it", costs: "key; spends on --approve", effects: "spend", flags: []string{"approve", "wait", "events", "output", "input", "maxPages", "maxDepth", "pathPrefix", "budgetUsd", "useSitemap"}, exits: requestExits, stdout: "application/json", json: true},
+			{path: "sitemap submit", args: []string{"URL"}, line: "quote a crawl; --approve starts it", costs: "key; spends on --approve", effects: "spend", flags: []string{"approve", "dry-run", "wait", "events", "output", "input", "maxPages", "maxDepth", "pathPrefix", "budgetUsd", "useSitemap"}, exits: requestExits, stdout: "application/json", json: true},
 			{path: "sitemap approve", args: []string{"JOB_ID"}, line: "start a quoted crawl; --wait", costs: "key; spends the quote", effects: "spend", flags: jobFlags, exits: requestExits, stdout: "application/json", json: true},
 			{path: "sitemap status", args: []string{"JOB_ID"}, line: "a crawl's state; --wait follows it", costs: "key", effects: "read", flags: jobFlags, examples: []string{"string sitemap status JOB_ID --wait"}, exits: askExits, stdout: "application/json", json: true},
 			{path: "sitemap results", args: []string{"JOB_ID"}, line: "a crawl's pages; --limit N --offset N --all", costs: "key", effects: "read", flags: listFlags, exits: askExits, stdout: "application/json", json: true, records: "urls"},
@@ -779,6 +788,10 @@ its runner cuts the output.
                         page, one JSON object a line (NDJSON)
   --events              sitemap's --wait prints the wait as it goes, one JSON
                         object a line, the last a result or an error
+  --dry-run             fetch, search, request and sitemap submit print the
+                        request they would send, the key cut to its start, as
+                        an .http file has it, after a comment with its cost;
+                        they send nothing. With --json it is one object
   --max-tokens N        fetch prints about N tokens, and stderr says which part
   --offset N            it is and the next part's command; parts after the
                         first come from a local copy, at no cost

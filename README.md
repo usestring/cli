@@ -142,6 +142,23 @@ A bare domain works too: `string example.com` fetches `https://example.com`. Whe
 
 `--input FILE` reads more fields from a JSON object, or `--input -` from stdin, and flags win over it. The command's URL, query and method win over both.
 
+`--dry-run` prints the request a command would send and what it would cost, and sends nothing. `fetch`, `search`, `request` and `sitemap submit` take it. The request is the one `string` builds to send, with every header it sets and the key cut to its start, as `whoami` shows it. It is laid out as an `.http` file has it, after comment lines with its cost, and `--json` makes it one `{"dry_run":{"request":{…},"cost":"…"}}` object:
+
+```
+$ string request POST https://api.example.com/orders --body '{"sku":"A1"}' --dry-run
+# A dry run: string sent nothing.
+# Cost: up to $0.0048 for the fetch, at Starter rates; it depends on how String fetches the page, and is less on higher plans.
+POST https://request.usestring.ai/v1/fetch
+Authorization: Bearer 5f3a91c2…
+Content-Type: application/json
+User-Agent: string-cli/VERSION (darwin/arm64)
+X-String-Cli-Mode: interactive
+
+{"body":"{\"sku\":\"A1\"}","format":"json","method":"POST","url":"https://api.example.com/orders"}
+```
+
+The cost is an estimate. With a key, what a fetch costs depends on how String fetches the page, so the dry run gives the most it can cost at Starter rates, the highest on the [pricing page](https://docs.usestring.ai/get-started/pricing); a search costs that much for each page of about ten results. Without a key, it says what the call takes of the day's keyless allowance, and what this machine's last keyless call today said was left. A crawl costs its quote, so `sitemap submit --dry-run` says how many pages the quote will count. Whatever refuses a command refuses its dry run the same way, such as a field that needs a key or an `-o` path that can't take a file. `--fields` chooses fields of an answer, and a dry run gets none, so it prints its request whole.
+
 `--fields` keeps only the fields it names of the JSON a command prints, so an agent reads only what it needs. Where the JSON holds a list of records, the names apply to each record and the rest of the answer stays as it came. The lists are search's `results` (or `images`, `places` or `products` for those search types), a crawl's `urls`, `sitemap list`'s `jobs`, and the `sites` and `data` of integrations. Elsewhere the names apply to the object itself, and a dotted name reaches inside one:
 
 ```bash
