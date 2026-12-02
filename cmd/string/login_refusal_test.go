@@ -552,10 +552,17 @@ func TestABuildWithNoClientRefusesLoginAndInitSignsNobodyIn(t *testing.T) {
 		t.Errorf("login --json: %+v", got)
 	}
 
-	for _, command := range [][]string{{"init"}, {"init", "--browser"}} {
-		got = session.run(command...)
-		if got.status != 0 || got.errors != "" || !strings.Contains(got.output, "Installed the string-cli skill") || !strings.HasSuffix(got.output, "\n\n"+signInHint) || strings.Contains(got.output, "Signing in") {
-			t.Errorf("%s from a terminal: %+v", strings.Join(command, " "), got)
+	for _, c := range []struct {
+		command []string
+		skill   string
+	}{
+		{[]string{"init"}, "Installed the string-cli skill for "},
+		// The second run finds the skill the first installed up to date.
+		{[]string{"init", "--browser"}, " is up to date.\n"},
+	} {
+		got = session.run(c.command...)
+		if got.status != 0 || got.errors != "" || !strings.Contains(got.output, c.skill) || !strings.HasSuffix(got.output, "\n\n"+signInHint) || strings.Contains(got.output, "Signing in") {
+			t.Errorf("%s from a terminal: %+v", strings.Join(c.command, " "), got)
 		}
 	}
 

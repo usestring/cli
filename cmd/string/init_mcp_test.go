@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -104,6 +105,36 @@ func TestInitPrintsCommandsThatPasteIntoAnyShellWhenItCannotAddTheMCPServer(t *t
 		t.Errorf("ran %q", ran)
 	}
 	mcpFile(t, home, mcpConfigFile, config)
+}
+
+// A claude mcp add that fails leaves the server out, and init gives the first
+// line it printed as the reason, or else how it ended.
+func TestInitSaysWhyClaudeCodeDidNotTakeTheMCPServer(t *testing.T) {
+	const command = `claude mcp add --transport http --scope user string "https://mcp.usestring.ai?login"`
+	for _, c := range []struct {
+		output, reason string
+	}{
+		{"Error: cannot write /home/me/.claude.json\n    at save (cli.js:9)\n", "Error: cannot write /home/me/.claude.json"},
+		{"", "exit status 1"},
+	} {
+		home := mcpHome(t, "", "")
+		rt := runtime{
+			env:      envOf(map[string]string{"HOME": home}),
+			lookPath: func(name string) (string, error) { return "/opt/bin/" + name, nil },
+			program: func(string, ...string) ([]byte, error) {
+				return []byte(c.output), errors.New("exit status 1")
+			},
+		}
+
+		line, reported := addClaudeMCP(home, rt, false)
+
+		if want := "Could not add String's MCP server to Claude Code: " + c.reason; line != want {
+			t.Errorf("init says\n%s\nwant\n%s", line, want)
+		}
+		if want := (initMCP{Status: "failed", Command: command, Reason: c.reason}); reported != want {
+			t.Errorf("init reports %+v, want %+v", reported, want)
+		}
+	}
 }
 
 func TestInitNamesTheMCPServerAnAgentAlreadyHasAndLeavesItAlone(t *testing.T) {
@@ -254,8 +285,19 @@ func TestInitReadsEveryWayCodexConfigHasToDefineAServer(t *testing.T) {
 		if err := os.WriteFile(path, []byte(test.config), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := addCodexMCP(dir); got != test.want {
+		got, reported := addCodexMCP(dir, false)
+		if got != test.want {
 			t.Errorf("%s: init says\n%s\nwant\n%s", test.about, got, test.want)
+		}
+		want := initMCP{Status: "unchanged", As: strings.TrimSuffix(strings.TrimPrefix(test.want, "Codex already has String's MCP server, as "), ".")}
+		switch test.want {
+		case named:
+			want = initMCP{Status: "name_taken"}
+		case unnamed:
+			want = initMCP{Status: "unchanged"}
+		}
+		if reported != want {
+			t.Errorf("%s: init reports %+v, want %+v", test.about, reported, want)
 		}
 		if got, _ := os.ReadFile(path); string(got) != test.config {
 			t.Errorf("%s: config became %q", test.about, got)

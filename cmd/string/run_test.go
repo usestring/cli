@@ -540,7 +540,7 @@ func TestInitLeavesACodexConfigItCannotExtendUnchanged(t *testing.T) {
 	}
 	// So init prints the command for the person to run instead.
 	want := `Add String's MCP server to Codex with: codex mcp add string --url "https://mcp.usestring.ai?login"`
-	if got := addCodexMCP(dir); got != want {
+	if got, _ := addCodexMCP(dir, false); got != want {
 		t.Errorf("init says\n%s\nwant\n%s", got, want)
 	}
 	if got, _ := os.ReadFile(path); string(got) != existing {
