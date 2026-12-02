@@ -1,12 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // integrationSite is one site's entry in the catalog or its manifest. Only
@@ -17,16 +22,25 @@ type integrationSite struct {
 	Description string `json:"description"`
 	Version     string `json:"version"`
 	Actions     []struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Input       struct {
-			Properties map[string]schemaProperty `json:"properties"`
-			Required   []string                  `json:"required"`
-		} `json:"input"`
-		Examples []struct {
+		Name        string      `json:"name"`
+		Description string      `json:"description"`
+		Input       inputSchema `json:"input"`
+		Examples    []struct {
 			Input map[string]any `json:"input"`
 		} `json:"examples"`
+		// Requests and Billing are what a run costs, as the action lists it.
+		Requests requestBand   `json:"requests"`
+		Billing  actionBilling `json:"billing"`
 	} `json:"actions"`
+}
+
+// inputSchema is an action's input, a JSON Schema object.
+type inputSchema struct {
+	Properties map[string]schemaProperty `json:"properties"`
+	Required   []string                  `json:"required"`
+	// AdditionalProperties is false when the action takes no input but its
+	// properties.
+	AdditionalProperties json.RawMessage `json:"additionalProperties"`
 }
 
 type schemaProperty struct {
@@ -34,18 +48,55 @@ type schemaProperty struct {
 	Description string          `json:"description"`
 	Enum        []any           `json:"enum"`
 	Items       *schemaProperty `json:"items"`
+	// The bounds on a value, which --dry-run checks.
+	Minimum   *float64 `json:"minimum"`
+	Maximum   *float64 `json:"maximum"`
+	MinLength *int     `json:"minLength"`
+	MaxLength *int     `json:"maxLength"`
+	MinItems  *int     `json:"minItems"`
+	MaxItems  *int     `json:"maxItems"`
+}
+
+// requestBand is how many requests one unit of an action's work makes: each
+// entry of its items, each batch of up to size of them, each page of results
+// asked for, or the run itself, and at most setup more once.
+type requestBand struct {
+	Min   int    `json:"min"`
+	Max   int    `json:"max"`
+	Per   string `json:"per"`
+	Size  int    `json:"size"`
+	Setup int    `json:"setup"`
+}
+
+// actionBilling is how a run is charged: passthrough bills each request it
+// makes at its own rate, perCall and perRow a price in USD for the run or
+// each row, multiplier the requests' cost times factor, and free nothing.
+type actionBilling struct {
+	Mode   string  `json:"mode"`
+	USD    float64 `json:"usd"`
+	Factor float64 `json:"factor"`
+}
+
+// types are the property's JSON Schema types: one, or a list such as
+// ["null", "integer"].
+func (p schemaProperty) types() []string {
+	var one string
+	if json.Unmarshal(p.Type, &one) == nil {
+		return []string{one}
+	}
+	var many []string
+	_ = json.Unmarshal(p.Type, &many)
+	return many
 }
 
 // typeName is the property's JSON Schema type, reading a nullable
 // ["null", "integer"] as integer.
 func (p schemaProperty) typeName() string {
-	var one string
-	if json.Unmarshal(p.Type, &one) == nil {
-		return one
+	types := p.types()
+	if len(types) == 1 {
+		return types[0]
 	}
-	var many []string
-	_ = json.Unmarshal(p.Type, &many)
-	for _, name := range many {
+	for _, name := range types {
 		if name != "null" {
 			return name
 		}
@@ -103,6 +154,208 @@ func (p schemaProperty) hint() string {
 		return " JSON"
 	}
 	return " TEXT"
+}
+
+// problems are what the API would refuse in input, as the action's schema
+// says: an input it needs that is missing, one it doesn't take, and each
+// value of the wrong type, or out of its bounds. Each names the flag that
+// sets the input.
+func (s inputSchema) problems(input map[string]any) []string {
+	var found []string
+	for _, name := range s.Required {
+		if _, ok := input[name]; !ok {
+			found = append(found, "--"+name+" is required")
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(input)) {
+		property, known := s.Properties[name]
+		switch {
+		case known:
+			found = append(found, property.problems("--"+name, decoded(input[name]))...)
+		case string(s.AdditionalProperties) == "false":
+			found = append(found, name+" is not one of its inputs")
+		}
+	}
+	// One list's items can each have the same problem.
+	var once []string
+	for _, problem := range found {
+		if !slices.Contains(once, problem) {
+			once = append(once, problem)
+		}
+	}
+	return once
+}
+
+// decoded is value as JSON decodes it: a number is a float64, and a list
+// a []any.
+func decoded(value any) any {
+	var plain any
+	encoded, _ := json.Marshal(value)
+	_ = json.Unmarshal(encoded, &plain)
+	return plain
+}
+
+// problems are what the property's schema refuses in value, said of the
+// flag name.
+func (p schemaProperty) problems(name string, value any) []string {
+	if !p.fits(value) {
+		return []string{name + " takes " + p.what()}
+	}
+	var found []string
+	if len(p.Enum) > 0 && !slices.ContainsFunc(p.Enum, func(allowed any) bool { return reflect.DeepEqual(allowed, value) }) {
+		found = append(found, fmt.Sprintf("%s takes%s, not %s", name, p.hint(), plainJSON(value)))
+	}
+	number := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }
+	switch v := value.(type) {
+	case float64:
+		if p.Minimum != nil && v < *p.Minimum {
+			found = append(found, fmt.Sprintf("%s takes at least %s, not %s", name, number(*p.Minimum), number(v)))
+		}
+		if p.Maximum != nil && v > *p.Maximum {
+			found = append(found, fmt.Sprintf("%s takes at most %s, not %s", name, number(*p.Maximum), number(v)))
+		}
+	case string:
+		length := utf8.RuneCountInString(v)
+		if p.MinLength != nil && length < *p.MinLength {
+			found = append(found, fmt.Sprintf("%s takes at least %d characters, not %d", name, *p.MinLength, length))
+		}
+		if p.MaxLength != nil && length > *p.MaxLength {
+			found = append(found, fmt.Sprintf("%s takes at most %d characters, not %d", name, *p.MaxLength, length))
+		}
+	case []any:
+		if p.MinItems != nil && len(v) < *p.MinItems {
+			found = append(found, fmt.Sprintf("%s takes at least %d items, not %d", name, *p.MinItems, len(v)))
+		}
+		if p.MaxItems != nil && len(v) > *p.MaxItems {
+			found = append(found, fmt.Sprintf("%s takes at most %d items, not %d", name, *p.MaxItems, len(v)))
+		}
+		if p.Items != nil {
+			for _, item := range v {
+				found = append(found, p.Items.problems(name, item)...)
+			}
+		}
+	}
+	return found
+}
+
+// fits says that value, as JSON decodes it, is of one of the property's
+// types, or that the property names none.
+func (p schemaProperty) fits(value any) bool {
+	types := p.types()
+	return len(types) == 0 || slices.ContainsFunc(types, func(name string) bool {
+		switch v := value.(type) {
+		case nil:
+			return name == "null"
+		case bool:
+			return name == "boolean"
+		case string:
+			return name == "string"
+		case float64:
+			return name == "number" || name == "integer" && v == math.Trunc(v)
+		case []any:
+			return name == "array"
+		case map[string]any:
+			return name == "object"
+		}
+		return false
+	})
+}
+
+// what says which values the property's types take.
+func (p schemaProperty) what() string {
+	words := map[string]string{"string": "text", "integer": "an integer", "number": "a number", "boolean": "true or false", "array": "a list", "object": "a JSON object", "null": "null"}
+	var said []string
+	for _, name := range p.types() {
+		said = append(said, cmp.Or(words[name], name))
+	}
+	return strings.Join(said, " or ")
+}
+
+// actionCost says what a run with input would cost, as the action lists its
+// billing. A run that bills its requests is estimated from the action's band
+// of them, each at the most a fetch costs at Starter rates.
+func actionCost(billing actionBilling, band requestBand, schema inputSchema, input map[string]any) string {
+	switch billing.Mode {
+	case "free":
+		return "nothing"
+	case "perCall":
+		return dollars(billing.USD) + " for the run, its listed price"
+	case "perRow":
+		return dollars(billing.USD) + " a row it returns, its listed price; a run that returns no rows costs nothing"
+	case "passthrough", "multiplier":
+		rate, factor := "your plan's rate", 1.0
+		if billing.Mode == "multiplier" {
+			rate, factor = strconv.FormatFloat(billing.Factor, 'f', -1, 64)+" times your plan's rate", billing.Factor
+		}
+		most := func(requests int) string { return dollars(float64(requests) * mostAFetchCosts * factor) }
+		if units, ok := band.units(schema, input); ok {
+			high := band.Max*units + band.Setup
+			return fmt.Sprintf("%s, each at %s: up to %s at Starter rates", requestCount(band.Min*units, high), rate, most(high))
+		}
+		unit, ok := map[string]string{"item": "an item", "batch": "a batch", "page": "a page"}[band.Per]
+		switch {
+		case ok && band.Setup > 0:
+			return fmt.Sprintf("%s %s and at most %d more for the run, each at %s: up to %s %s plus %s at Starter rates", requestCount(band.Min, band.Max), unit, band.Setup, rate, most(band.Max), unit, most(band.Setup))
+		case ok:
+			return fmt.Sprintf("%s %s, each at %s: up to %s %s at Starter rates", requestCount(band.Min, band.Max), unit, rate, most(band.Max), unit)
+		}
+	}
+	return "most actions bill each request they make at your plan's rate, and some bill per row: https://docs.usestring.ai/get-started/pricing#site-integrations"
+}
+
+// units is how many of the band's units of work a run with input asks for,
+// and false when the input doesn't say. Items, and batches of them, are the
+// entries of the action's list: items, or else the one list it takes, such
+// as users. An action that takes no list reads one item. Pages are pages,
+// or maxPages.
+func (b requestBand) units(schema inputSchema, input map[string]any) (int, bool) {
+	switch b.Per {
+	case "run":
+		return 1, true
+	case "item", "batch":
+		var lists []string
+		for name, property := range schema.Properties {
+			if slices.Contains(property.types(), "array") {
+				lists = append(lists, name)
+			}
+		}
+		if slices.Contains(lists, "items") {
+			lists = []string{"items"}
+		}
+		units := 1
+		if len(lists) > 1 {
+			return 0, false
+		}
+		if len(lists) == 1 {
+			items, isList := decoded(input[lists[0]]).([]any)
+			if !isList {
+				return 0, false
+			}
+			units = len(items)
+		}
+		if b.Per == "batch" && b.Size > 0 {
+			units = (units + b.Size - 1) / b.Size
+		}
+		return units, true
+	case "page":
+		for _, name := range []string{"pages", "maxPages"} {
+			if pages, isNumber := decoded(input[name]).(float64); isNumber {
+				return int(pages), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// requestCount says how many requests from low to high are.
+func requestCount(low, high int) string {
+	switch {
+	case low == high && high == 1:
+		return "1 request"
+	case low == high:
+		return fmt.Sprintf("%d requests", high)
+	}
+	return fmt.Sprintf("%d to %d requests", low, high)
 }
 
 func integrationsCommand(list []string, rt runtime) error {
@@ -228,7 +481,7 @@ func runIntegration(caller apiClient, list []string) error {
 		for name, property := range action.Input.Properties {
 			fields[name] = property.kind()
 		}
-		parsed, err := parse(list[2:], spec{options: []string{"output"}, fields: fields})
+		parsed, err := parse(list[2:], spec{options: []string{"output"}, switches: []string{"dry-run"}, fields: fields})
 		if err != nil {
 			return usage(err)
 		}
@@ -243,6 +496,14 @@ func runIntegration(caller apiClient, list []string) error {
 			return usage(err)
 		}
 		op := &operation{method: "POST", path: "/integrations/" + encodeURIComponent(siteName) + "/" + encodeURIComponent(actionName), body: body, output: parsed.values["output"], changes: true}
+		// A dry run checks the input against the manifest it has read, as
+		// the API would, and sends nothing more.
+		if parsed.switches["dry-run"] {
+			if found := action.Input.problems(body); len(found) > 0 {
+				return &failure{exit: exitUsage, code: "invalid_usage", message: fmt.Sprintf("%s %s would refuse this input: %s.", siteName, actionName, strings.Join(found, "; ")), nextStep: "run `" + commandLine([]string{"integrations", "list", siteName}) + "` for its inputs"}
+			}
+			return caller.rehearse(op, actionCost(action.Billing, action.Requests, action.Input, body))
+		}
 		// An action can drive a site through several pages, so it gets
 		// longer than one fetch.
 		long := caller

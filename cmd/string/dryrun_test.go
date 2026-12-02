@@ -233,3 +233,100 @@ func TestADryRunPrintsItsRequestWhatever(t *testing.T) {
 		}
 	}
 }
+
+// dryRunManifest is a site whose actions bill each way the manifest lists.
+const dryRunManifest = `{"manifestVersion":2,"sites":[{"name":"yelp","title":"Yelp","version":"1.0.0","description":"Yelp business records.","actions":[
+	{"name":"business","description":"Read business records.","input":{"type":"object","required":["items"],"additionalProperties":false,"properties":{
+		"items":{"type":"array","items":{"type":"string","minLength":2},"minItems":1,"maxItems":3},
+		"sort":{"type":"string","enum":["rating","distance"]},
+		"limit":{"type":["null","integer"],"minimum":1,"maximum":50},
+		"note":{"type":"string","maxLength":5}}},
+		"requests":{"min":1,"max":2,"per":"item"},"billing":{"mode":"passthrough"}},
+	{"name":"search","description":"Search.","input":{"type":"object","required":["term"],"properties":{"term":{"type":"string"},"pages":{"type":"integer"}}},
+		"requests":{"min":1,"max":2,"per":"page","setup":1},"billing":{"mode":"passthrough"}},
+	{"name":"lookup","description":"Many ids at once.","input":{"type":"object","properties":{"items":{"type":"array","items":{"type":"string"}},"tags":{"type":"array","items":{"type":"string"}}}},
+		"requests":{"min":1,"max":1,"per":"batch","size":25},"billing":{"mode":"multiplier","factor":1.5}},
+	{"name":"profile","description":"A list named for what it holds.","input":{"type":"object","required":["users"],"properties":{"users":{"type":["null","array"],"items":{"type":"string"}}}},
+		"requests":{"min":1,"max":3,"per":"item"},"billing":{"mode":"passthrough"}},
+	{"name":"video","description":"One item, no list.","input":{"type":"object","properties":{"video":{"type":"string"}}},
+		"requests":{"min":1,"max":1,"per":"item"},"billing":{"mode":"passthrough"}},
+	{"name":"compare","description":"Two lists.","input":{"type":"object","properties":{"users":{"type":"array","items":{"type":"string"}},"tags":{"type":"array","items":{"type":"string"}}}},
+		"requests":{"min":1,"max":2,"per":"item"},"billing":{"mode":"passthrough"}},
+	{"name":"posts","description":"Pages as maxPages.","input":{"type":"object","properties":{"maxPages":{"type":"integer"}}},
+		"requests":{"min":1,"max":1,"per":"page","setup":4},"billing":{"mode":"passthrough"}},
+	{"name":"thread","description":"Rows.","input":{"type":"object","properties":{"post":{"type":"string"}}},
+		"requests":{"min":1,"max":5,"per":"run"},"billing":{"mode":"perRow","usd":0.001}},
+	{"name":"menu","description":"One call.","input":{"type":"object","properties":{}},"requests":{"min":1,"max":1,"per":"run"},"billing":{"mode":"perCall","usd":0.05}},
+	{"name":"hours","description":"Free.","input":{"type":"object","properties":{}},"requests":{"min":1,"max":1,"per":"run"},"billing":{"mode":"free"}},
+	{"name":"photos","description":"Unlisted.","input":{"type":"object","properties":{}}}]}]}`
+
+// integrations run --dry-run reads the manifest, checks the input against
+// it as the API would, and prints the run's request and what the action
+// lists it costs. It sends nothing more.
+func TestADryRunOfAnIntegrationChecksTheInputAndSendsOnlyTheManifestRead(t *testing.T) {
+	var asked []string
+	base := api(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		io.WriteString(w, dryRunManifest)
+	})
+	upTo := func(requests, most string) string {
+		return requests + ", each at your plan's rate: up to " + most + " at Starter rates"
+	}
+	nullLimit := inputFile(t, `{"items":["abc"],"limit":null}`)
+	for _, c := range []struct {
+		list []string
+		cost string
+		body string
+	}{
+		{[]string{"business", "--items", "abc", "--items", "def"}, upTo("2 to 4 requests", "$0.0192"), `{"items":["abc","def"]}`},
+		{[]string{"business", "--items", "abc", "--limit", "50", "--sort", "rating"}, upTo("1 to 2 requests", "$0.0096"), `{"items":["abc"],"limit":50,"sort":"rating"}`},
+		// Each bound takes its own value, and a length counts characters.
+		{[]string{"business", "--items", "ab", "--items", "cd", "--items", "ef", "--limit", "1", "--note", "cafés"}, upTo("3 to 6 requests", "$0.0288"), `{"items":["ab","cd","ef"],"limit":1,"note":"cafés"}`},
+		{[]string{"business", "--input", nullLimit}, upTo("1 to 2 requests", "$0.0096"), `{"items":["abc"],"limit":null}`},
+		{[]string{"search", "--term", "pizza", "--pages", "3"}, upTo("3 to 7 requests", "$0.0336"), `{"pages":3,"term":"pizza"}`},
+		{[]string{"search", "--term", "pizza"}, "1 to 2 requests a page and at most 1 more for the run, each at your plan's rate: up to $0.0096 a page plus $0.0048 at Starter rates", `{"term":"pizza"}`},
+		{append([]string{"lookup", "--tags", "a"}, strings.Fields(strings.Repeat("--items x ", 30))...), "2 requests, each at 1.5 times your plan's rate: up to $0.0144 at Starter rates", `{"items":[` + strings.TrimSuffix(strings.Repeat(`"x",`, 30), ",") + `],"tags":["a"]}`},
+		{[]string{"profile", "--users", "a", "--users", "b"}, upTo("2 to 6 requests", "$0.0288"), `{"users":["a","b"]}`},
+		{[]string{"video", "--video", "v1"}, upTo("1 request", "$0.0048"), `{"video":"v1"}`},
+		{[]string{"compare", "--users", "a", "--tags", "b"}, "1 to 2 requests an item, each at your plan's rate: up to $0.0096 an item at Starter rates", `{"tags":["b"],"users":["a"]}`},
+		{[]string{"posts", "--maxPages", "3"}, upTo("3 to 7 requests", "$0.0336"), `{"maxPages":3}`},
+		{[]string{"thread", "--post", "t3_1"}, "$0.001 a row it returns, its listed price; a run that returns no rows costs nothing", `{"post":"t3_1"}`},
+		{[]string{"menu"}, "$0.05 for the run, its listed price", `{}`},
+		{[]string{"hours"}, "nothing", `{}`},
+		{[]string{"photos"}, "most actions bill each request they make at your plan's rate, and some bill per row: https://docs.usestring.ai/get-started/pricing#site-integrations", `{}`},
+	} {
+		asked = nil
+		got := invoke(t, append(append([]string{"integrations", "run", "yelp"}, c.list...), "--dry-run"), base, "test-key-abcdefghijkl")
+		want := "# A dry run: string sent nothing.\n# Cost: " + c.cost + ".\nPOST " + base + "/integrations/yelp/" + c.list[0] + "\nAuthorization: Bearer test-ke…\nContent-Type: application/json\nUser-Agent: " + userAgent(execCtx{}) + "\nX-String-Cli-Mode: non-interactive\n\n" + c.body + "\n"
+		if got.status != 0 || got.output != want || got.errors != "" || strings.Join(asked, ",") != "GET /v1/integrations/yelp" {
+			t.Errorf("%v: exit %d, stderr %q, asked %v, stdout:\n%s\nwant:\n%s", c.list, got.status, got.errors, asked, got.output, want)
+		}
+	}
+
+	// Input the API would refuse is refused here, with each problem.
+	input := inputFile(t, `{"items":["abc"],"limit":2.5,"extra":true}`)
+	for _, c := range []struct {
+		list     []string
+		problems string
+	}{
+		{[]string{"business", "--sort", "best", "--limit", "0", "--note", "toolong"}, `--items is required; --limit takes at least 1, not 0; --note takes at most 5 characters, not 7; --sort takes rating|distance, not "best"`},
+		{[]string{"business", "--items", "a", "--items", "b", "--items", "cd", "--items", "ef"}, "--items takes at most 3 items, not 4; --items takes at least 2 characters, not 1"},
+		{[]string{"business", "--limit", "51", "--input", input}, "extra is not one of its inputs; --limit takes at most 50, not 51"},
+		{[]string{"business", "--input", input}, "extra is not one of its inputs; --limit takes null or an integer"},
+		{[]string{"search"}, "--term is required"},
+	} {
+		asked = nil
+		got := invoke(t, append(append([]string{"integrations", "run", "yelp"}, c.list...), "--dry-run"), base, "test-key")
+		want := "error: yelp " + c.list[0] + " would refuse this input: " + c.problems + ".\n\nnext: run `string integrations list yelp` for its inputs\n"
+		if got.status != exitUsage || got.output != "" || got.errors != want || strings.Join(asked, ",") != "GET /v1/integrations/yelp" {
+			t.Errorf("%v: exit %d, asked %v, stderr:\n%s\nwant:\n%s", c.list, got.status, asked, got.errors, want)
+		}
+	}
+
+	// Without a key, the run is refused before the manifest is read, as it
+	// is without --dry-run.
+	asked = nil
+	if got := invoke(t, []string{"integrations", "run", "yelp", "menu", "--dry-run"}, base, ""); got.status != exitAuth || len(asked) != 0 {
+		t.Errorf("keyless: exit %d, asked %v, stderr %q", got.status, asked, got.errors)
+	}
+}

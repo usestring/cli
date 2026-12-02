@@ -432,6 +432,7 @@ var commandDocs = map[string]commandDoc{
 		cost: "list is free and needs no key. run needs one: most actions bill the requests\nthey make, some bill per row. Prices:\nhttps://docs.usestring.ai/get-started/pricing#site-integrations",
 		flags: append([]flagDoc{
 			{name: "FIELD", value: "VALUE", about: "a field of the action's input, spelled as the field: the post field is --post. A list field takes one item per flag, or a JSON array."},
+			dryRunFlag,
 		}, outputFlags...),
 		more: "https://docs.usestring.ai/sites",
 		leaves: []leaf{
@@ -788,10 +789,12 @@ its runner cuts the output.
                         page, one JSON object a line (NDJSON)
   --events              sitemap's --wait prints the wait as it goes, one JSON
                         object a line, the last a result or an error
-  --dry-run             fetch, search, request and sitemap submit print the
-                        request they would send, the key cut to its start, as
-                        an .http file has it, after a comment with its cost;
-                        they send nothing. With --json it is one object
+  --dry-run             fetch, search, request, sitemap submit and integrations
+                        run print the request they would send, the key cut to
+                        its start, as an .http file has it, after a comment
+                        with its cost; they send nothing, but integrations run
+                        reads the manifest to check the input. With --json it
+                        is one object
   --max-tokens N        fetch prints about N tokens, and stderr says which part
   --offset N            it is and the next part's command; parts after the
                         first come from a local copy, at no cost
