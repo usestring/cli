@@ -464,7 +464,7 @@ var commandDocs = map[string]commandDoc{
 		cost: "Free.",
 		flags: []flagDoc{
 			{name: "agent", value: "NAME[,NAME...]", about: "only these agents, each in its own skills directory, such as claude-code, codex, cursor or gemini-cli"},
-			{name: "no-mcp", about: "don't add String's MCP server to Claude Code and Codex"},
+			{name: "no-mcp", about: "don't add String's MCP server to your agents"},
 			{name: "no-login", about: "skip the sign-in and the trial key"},
 			{name: "browser", about: "sign in as string login --browser does"},
 			{name: "device-name", value: "NAME", about: "the machine's name in the new key's name"},

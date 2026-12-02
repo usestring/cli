@@ -15,8 +15,9 @@ import (
 	"github.com/usestring/cli/skills"
 )
 
-// String's hosted MCP server. Claude Code and Codex sign in to it with
-// String, so init can add it to them without putting a key in their settings.
+// String's hosted MCP server. Claude Code, Codex and Gemini CLI sign in to it
+// with String, so init can add it to them without putting a key in their
+// settings.
 // ?login is what asks for that sign-in: with no credential, the bare address
 // serves keyless fetch and search and never asks.
 const (
@@ -34,7 +35,7 @@ const (
 	mcpDocs   = "https://docs.usestring.ai/mcp/remote"
 	// mcpNameTaken is init's line for an agent whose server named mcpName is
 	// not at String's host, as when String's self-hosted server was set up
-	// under the name its docs give. Neither agent keeps two servers under one
+	// under the name its docs give. No agent keeps two servers under one
 	// name, and init never replaces an entry.
 	mcpNameTaken = "%s already has an MCP server named " + mcpName + ", so String's hosted server was not added."
 )
@@ -488,10 +489,10 @@ func installSkills(dir string) error {
 	})
 }
 
-// addMCP adds String's MCP server to Claude Code and Codex when they are among
-// the chosen agents and lack it. The other agents get the setup page instead:
-// most connect with an API key, which init never copies into another
-// program's settings, and OpenCode signs in only from version 2.
+// addMCP adds String's MCP server to Claude Code, Codex and Gemini CLI when
+// they are among the chosen agents and lack it. The other agents get the
+// setup page instead: most connect with an API key, which init never copies
+// into another program's settings, and OpenCode signs in only from version 2.
 func (r *initRun) addMCP(chosen []agent, home string) {
 	var lines, others []string
 	for _, a := range chosen {
@@ -501,6 +502,8 @@ func (r *initRun) addMCP(chosen []agent, home string) {
 		switch a.name {
 		case "claude-code":
 			line, mcp = addClaudeMCP(home, r.rt, r.dry)
+		case "gemini-cli":
+			line, mcp = addGeminiMCP(home, r.rt, r.dry)
 		case sharedAgent.name:
 			dir := codexDir(home, r.rt.env)
 			if !isDir(dir) {
@@ -542,13 +545,81 @@ func addClaudeMCP(home string, rt runtime, dry bool) (string, initMCP) {
 		return "Would add String's MCP server to Claude Code with: " + command, initMCP{Status: "added", Command: command}
 	}
 	if output, err := rt.program(claude, add...); err != nil {
-		reason, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
-		if reason == "" {
-			reason = err.Error()
-		}
+		reason := failedBecause(output, err)
 		return "Could not add String's MCP server to Claude Code: " + reason, initMCP{Status: "failed", Command: command, Reason: reason}
 	}
 	return "Added String's MCP server to Claude Code. Sign in to it with: claude mcp login " + mcpName, initMCP{Status: "added", Command: command}
+}
+
+// failedBecause is why a program that init ran failed: the first line it
+// printed, or else how it ended.
+func failedBecause(output []byte, err error) string {
+	if reason, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n"); reason != "" {
+		return reason
+	}
+	return err.Error()
+}
+
+// addGeminiMCP adds the server through Gemini CLI's own command, which writes
+// it into Gemini CLI's user settings. That command replaces a server that has
+// the name it is given, so init runs it only when it has read the settings and
+// found the name free. Anything else gets the command to run by hand.
+func addGeminiMCP(home string, rt runtime, dry bool) (string, initMCP) {
+	// Gemini CLI keeps its settings under GEMINI_CLI_HOME when that is set.
+	if dir, ok := rt.env("GEMINI_CLI_HOME"); ok && dir != "" {
+		home = dir
+	}
+	settings := filepath.Join(home, ".gemini", "settings.json")
+	add := []string{"mcp", "add", "--scope", "user", "--transport", "http", mcpName, mcpURL}
+	command := "gemini " + strings.Join(add[:len(add)-1], " ") + " " + mcpURLArg
+	servers, err := geminiServers(settings)
+	if err != nil {
+		return fmt.Sprintf("Could not read %s, so String's MCP server was not added to Gemini CLI. Add it with: %s", settings, command), initMCP{Status: "manual", Command: command, Reason: err.Error()}
+	}
+	if line, there := alreadyThere("Gemini CLI", servers); line != "" {
+		return line, there
+	}
+	gemini, err := rt.lookPath("gemini")
+	switch {
+	case err != nil:
+		return "Add String's MCP server to Gemini CLI with: " + command, initMCP{Status: "manual", Command: command}
+	case dry:
+		return "Would add String's MCP server to Gemini CLI with: " + command, initMCP{Status: "added", Command: command}
+	}
+	if output, err := rt.program(gemini, add...); err != nil {
+		reason := failedBecause(output, err)
+		return "Could not add String's MCP server to Gemini CLI: " + reason, initMCP{Status: "failed", Command: command, Reason: reason}
+	}
+	return "Added String's MCP server to Gemini CLI. Sign in to it there with: /mcp auth " + mcpName, initMCP{Status: "added", Command: command}
+}
+
+// geminiServers reads the MCP servers in Gemini CLI's user settings: each
+// server's name and its URLs, which gemini mcp add writes as url and older
+// settings have as httpUrl. Settings that aren't there have none. Gemini CLI
+// also takes comments in the file, which this reader does not, so such a file
+// is an error: init cannot tell which names it takes.
+func geminiServers(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var settings struct {
+		MCPServers map[string]struct {
+			URL     string `json:"url"`
+			HTTPURL string `json:"httpUrl"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, err
+	}
+	servers := map[string]string{}
+	for name, server := range settings.MCPServers {
+		servers[name] = server.URL + " " + server.HTTPURL
+	}
+	return servers, nil
 }
 
 // alreadyThere is init's line for an agent it adds nothing to, or "" when it

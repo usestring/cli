@@ -108,7 +108,7 @@ func TestInitJSONSaysWhatItDidForEachAgent(t *testing.T) {
 		`{"name":"codex","detected":true,"skill":{"path":` + shared + `,"status":"installed"},"mcp":{"status":"added","command":"codex mcp add string --url \"https://mcp.usestring.ai?login\""}},` +
 		`{"name":"claude-code","detected":true,"skill":{"path":` + path(".claude", "skills", "string-cli", "SKILL.md") + `,"status":"installed"},"mcp":{"status":"added","command":"claude mcp add --transport http --scope user string \"https://mcp.usestring.ai?login\""}},` +
 		`{"name":"cursor","detected":true,"skill":{"path":` + shared + `,"status":"shared"},` + docs + `},` +
-		`{"name":"gemini-cli","detected":true,"skill":{"path":` + shared + `,"status":"shared","removedDuplicate":` + path(".gemini", "skills", "string-cli") + `},` + docs + `}],` +
+		`{"name":"gemini-cli","detected":true,"skill":{"path":` + shared + `,"status":"shared","removedDuplicate":` + path(".gemini", "skills", "string-cli") + `},"mcp":{"status":"added","command":"gemini mcp add --scope user --transport http string \"https://mcp.usestring.ai?login\""}}],` +
 		`"auth":{"status":"key"},` +
 		`"next_commands":[{"type":"read","command":"string fetch https://example.com","argv":["string","fetch","https://example.com"],"why":"checks that string and its key work"}]}` + "\n"
 	if got.status != 0 || got.errors != "" || got.output != want {
@@ -116,7 +116,10 @@ func TestInitJSONSaysWhatItDidForEachAgent(t *testing.T) {
 	}
 
 	// It did what it says.
-	if want := [][]string{{"/opt/bin/claude", "mcp", "add", "--transport", "http", "--scope", "user", "string", "https://mcp.usestring.ai?login"}}; !reflect.DeepEqual(ran, want) {
+	if want := [][]string{
+		{"/opt/bin/claude", "mcp", "add", "--transport", "http", "--scope", "user", "string", "https://mcp.usestring.ai?login"},
+		{"/opt/bin/gemini", "mcp", "add", "--scope", "user", "--transport", "http", "string", "https://mcp.usestring.ai?login"},
+	}; !reflect.DeepEqual(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
 	for _, dir := range []string{".agents", ".claude"} {
@@ -151,7 +154,8 @@ func TestInitDryRunChangesNothingAndSaysWhatTheRunWillDo(t *testing.T) {
 		"\n" +
 		"Would add String's MCP server to Codex in " + filepath.Join(home, ".codex", "config.toml") + ".\n" +
 		`Would add String's MCP server to Claude Code with: claude mcp add --transport http --scope user string "https://mcp.usestring.ai?login"` + "\n" +
-		"To add String's MCP server to Cursor, Gemini CLI, see https://docs.usestring.ai/mcp/remote\n" +
+		`Would add String's MCP server to Gemini CLI with: gemini mcp add --scope user --transport http string "https://mcp.usestring.ai?login"` + "\n" +
+		"To add String's MCP server to Cursor, see https://docs.usestring.ai/mcp/remote\n" +
 		"\n" +
 		"Would then register a trial key where String offers one, or else start a sign-in and give its link and code.\n"
 	if text.status != 0 || text.errors != "" || text.output != want {
@@ -183,8 +187,11 @@ func TestASecondInitReportsEveryItemUnchanged(t *testing.T) {
 	if first, _ := initIn(t, home, key); first.status != 0 {
 		t.Fatalf("the first run: %+v", first)
 	}
-	// As claude mcp add leaves Claude Code's settings.
-	put(t, home, map[string]string{".claude.json": `{"mcpServers":{"string":{"type":"http","url":"https://mcp.usestring.ai?login"}}}`})
+	// As claude mcp add and gemini mcp add leave the settings.
+	put(t, home, map[string]string{
+		".claude.json":          `{"mcpServers":{"string":{"type":"http","url":"https://mcp.usestring.ai?login"}}}`,
+		".gemini/settings.json": `{"mcpServers":{"string":{"url":"https://mcp.usestring.ai?login","type":"http"}}}`,
+	})
 	before := snapshot(t, home)
 
 	asJSON, ran := initIn(t, home, key, "--json")
@@ -198,7 +205,7 @@ func TestASecondInitReportsEveryItemUnchanged(t *testing.T) {
 		{"codex", true, initSkill{Path: shared, Status: "unchanged"}, present},
 		{"claude-code", true, initSkill{Path: filepath.Join(home, ".claude", "skills", "string-cli", "SKILL.md"), Status: "unchanged"}, present},
 		{"cursor", true, initSkill{Path: shared, Status: "shared"}, docs},
-		{"gemini-cli", true, initSkill{Path: shared, Status: "shared"}, docs},
+		{"gemini-cli", true, initSkill{Path: shared, Status: "shared"}, present},
 	}
 	for name, got := range map[string]result{"init --json": asJSON, "init --json --dry-run": dry} {
 		if agents := initDecoded(t, got).Agents; !reflect.DeepEqual(agents, want) {
@@ -212,7 +219,8 @@ func TestASecondInitReportsEveryItemUnchanged(t *testing.T) {
 		"\n" +
 		"Codex already has String's MCP server, as string.\n" +
 		"Claude Code already has String's MCP server, as string.\n" +
-		"To add String's MCP server to Cursor, Gemini CLI, see https://docs.usestring.ai/mcp/remote\n"
+		"Gemini CLI already has String's MCP server, as string.\n" +
+		"To add String's MCP server to Cursor, see https://docs.usestring.ai/mcp/remote\n"
 	if text.status != 0 || text.output != wantText {
 		t.Errorf("a third run printed\n%s\nwant\n%s", text.output, wantText)
 	}

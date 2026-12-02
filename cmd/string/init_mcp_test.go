@@ -236,9 +236,9 @@ func TestInitLeavesAnotherServerNamedLikeItsOwnAlone(t *testing.T) {
 }
 
 func TestInitSendsOtherAgentsToTheSetupPageOnTheDocsHost(t *testing.T) {
-	// init adds the server to Claude Code and Codex only, so Cursor gets the
-	// link. The portal only redirects its old docs addresses now, and a
-	// released binary keeps the link it was built with.
+	// init adds the server to Claude Code, Codex and Gemini CLI only, so
+	// Cursor gets the link. The portal only redirects its old docs addresses
+	// now, and a released binary keeps the link it was built with.
 	home := mcpHome(t, "", "")
 	if err := os.Mkdir(filepath.Join(home, ".cursor"), 0o755); err != nil {
 		t.Fatal(err)
@@ -301,6 +301,116 @@ func TestInitReadsEveryWayCodexConfigHasToDefineAServer(t *testing.T) {
 		}
 		if got, _ := os.ReadFile(path); string(got) != test.config {
 			t.Errorf("%s: config became %q", test.about, got)
+		}
+	}
+}
+
+// Gemini CLI gets the server through gemini mcp add, which replaces a server
+// that has the name it is given. So init runs it only once it has read
+// Gemini CLI's settings and found the name free, and never writes them itself.
+func TestInitAddsTheMCPServerToGeminiCLIOnlyWhereTheNameIsFree(t *testing.T) {
+	const command = `gemini mcp add --scope user --transport http string "https://mcp.usestring.ai?login"`
+	add := []string{"/opt/bin/gemini", "mcp", "add", "--scope", "user", "--transport", "http", "string", "https://mcp.usestring.ai?login"}
+	added := initMCP{Status: "added", Command: command}
+	for _, test := range []struct {
+		about string
+		// settings is the file's contents; "" leaves it out.
+		settings string
+		// underGeminiHome puts the settings under GEMINI_CLI_HOME.
+		underGeminiHome bool
+		offPath         bool
+		fails           bool
+		dry             bool
+		// line is what init says, with SETTINGS for the file's path.
+		line string
+		// mcp is what init reports, with any reason as REASON.
+		mcp initMCP
+		ran bool
+	}{
+		{about: "no settings", line: "Added String's MCP server to Gemini CLI. Sign in to it there with: /mcp auth string", mcp: added, ran: true},
+		{about: "an empty file", settings: "\n", line: "Added String's MCP server to Gemini CLI. Sign in to it there with: /mcp auth string", mcp: added, ran: true},
+		{
+			about:    "other servers, and the word string elsewhere",
+			settings: `{"theme":"string","mcpServers":{"strings":{"command":"string","args":["string"]},"my-string":{"httpUrl":"https://example.com/string"},"String":{"url":"https://example.com/mcp"}}}`,
+			line:     "Added String's MCP server to Gemini CLI. Sign in to it there with: /mcp auth string", mcp: added, ran: true,
+		},
+		{
+			about:    "String's server as gemini mcp add writes it, under another name",
+			settings: `{"mcpServers":{"other":{"command":"npx"},"web":{"url":"https://mcp.usestring.ai?login","type":"http"}}}`,
+			line:     "Gemini CLI already has String's MCP server, as web.", mcp: initMCP{Status: "unchanged", As: "web"},
+		},
+		{
+			about:    "String's server as older settings have it",
+			settings: `{"mcpServers":{"string-web-access":{"httpUrl":"https://mcp.usestring.ai/v3/mcp"}}}`,
+			line:     "Gemini CLI already has String's MCP server, as string-web-access.", mcp: initMCP{Status: "unchanged", As: "string-web-access"},
+		},
+		{
+			about:           "String's server in the settings under GEMINI_CLI_HOME",
+			settings:        `{"mcpServers":{"web":{"url":"https://mcp.usestring.ai?login"}}}`,
+			underGeminiHome: true,
+			line:            "Gemini CLI already has String's MCP server, as web.", mcp: initMCP{Status: "unchanged", As: "web"},
+		},
+		{
+			about:    "another server named string",
+			settings: `{"mcpServers":{"string":{"command":"npx","args":["-y","@usestring/mcp"]}}}`,
+			line:     "Gemini CLI already has an MCP server named string, so String's hosted server was not added.", mcp: initMCP{Status: "name_taken"},
+		},
+		{
+			// Gemini CLI reads them, and init cannot tell which names they take.
+			about:    "settings with comments",
+			settings: "{\n  // mine\n  \"mcpServers\": {\"string\": {\"command\": \"npx\"}}\n}\n",
+			line:     "Could not read SETTINGS, so String's MCP server was not added to Gemini CLI. Add it with: " + command,
+			mcp:      initMCP{Status: "manual", Command: command, Reason: "REASON"},
+		},
+		{about: "gemini not on PATH", offPath: true, line: "Add String's MCP server to Gemini CLI with: " + command, mcp: initMCP{Status: "manual", Command: command}},
+		{about: "gemini mcp add failing", fails: true, line: "Could not add String's MCP server to Gemini CLI: Error: settings are read-only", mcp: initMCP{Status: "failed", Command: command, Reason: "Error: settings are read-only"}, ran: true},
+		{about: "a dry run", dry: true, line: "Would add String's MCP server to Gemini CLI with: " + command, mcp: added},
+	} {
+		home := t.TempDir()
+		env := map[string]string{"HOME": home}
+		settingsHome := home
+		if test.underGeminiHome {
+			settingsHome = t.TempDir()
+			env["GEMINI_CLI_HOME"] = settingsHome
+		}
+		settings := filepath.Join(settingsHome, ".gemini", "settings.json")
+		if test.settings != "" {
+			put(t, settingsHome, map[string]string{".gemini/settings.json": test.settings})
+		}
+		var ran [][]string
+		rt := runtime{
+			env: envOf(env),
+			lookPath: func(name string) (string, error) {
+				if test.offPath {
+					return "", os.ErrNotExist
+				}
+				return "/opt/bin/" + name, nil
+			},
+			program: func(name string, args ...string) ([]byte, error) {
+				ran = append(ran, append([]string{name}, args...))
+				if test.fails {
+					return []byte("Error: settings are read-only\n    at save (settings.js:12)\n"), errors.New("exit status 1")
+				}
+				return nil, nil
+			},
+		}
+
+		line, mcp := addGeminiMCP(home, rt, test.dry)
+
+		if want := strings.ReplaceAll(test.line, "SETTINGS", settings); line != want {
+			t.Errorf("%s: init says\n%s\nwant\n%s", test.about, line, want)
+		}
+		if test.mcp.Reason == "REASON" && mcp.Reason != "" {
+			mcp.Reason = "REASON"
+		}
+		if mcp != test.mcp {
+			t.Errorf("%s: init reports %+v, want %+v", test.about, mcp, test.mcp)
+		}
+		if want := [][]string{add}; test.ran != (len(ran) > 0) || test.ran && !reflect.DeepEqual(ran, want) {
+			t.Errorf("%s: ran %q", test.about, ran)
+		}
+		if got, err := os.ReadFile(settings); test.settings == "" && !os.IsNotExist(err) || test.settings != "" && string(got) != test.settings {
+			t.Errorf("%s: init wrote the settings: %q, %v", test.about, got, err)
 		}
 	}
 }
