@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -18,12 +19,40 @@ var dryRunNow = time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
 // it runs.
 func dryRunAt(t *testing.T, vars map[string]string, exec execCtx, list ...string) result {
 	t.Helper()
+	return dryRunPriced(t, releasePriceList, vars, exec, list...)
+}
+
+// dryRunPriced is dryRunAt where String's price list is prices, and an empty
+// prices doesn't answer.
+func dryRunPriced(t *testing.T, prices string, vars map[string]string, exec execCtx, list ...string) result {
+	t.Helper()
 	if vars["HOME"] == "" {
 		vars["HOME"] = t.TempDir()
 	}
 	var stdout, stderr bytes.Buffer
-	status := run(list, runtime{env: envOf(vars), client: &http.Client{Transport: noNetwork{t}}, stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, exec: exec, now: func() time.Time { return dryRunNow }})
+	status := run(list, runtime{env: envOf(vars), client: &http.Client{Transport: priceListOnly{t, prices}}, stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, exec: exec, now: func() time.Time { return dryRunNow }})
 	return result{status, stdout.String(), stderr.String()}
+}
+
+// releasePriceList is String's price list with this release's prices.
+const releasePriceList = `{"currency":"USD","plans":[],"free":{"requestsPerSecond":2,"per1kUsd":{"fetchStandard":0.3,"fetchPremium":1.5,"browserStandard":1.8,"browserPremium":4.8,"search":1.2},"keyless":{"requestsPerDayPerAddress":50,"creditsPerDayPerAddress":100}}}`
+
+// priceListOnly answers a read of the price list, sent without a key, with
+// list, and fails the test on any other request: a dry run sends nothing
+// else. An empty list fails the read.
+type priceListOnly struct {
+	t    *testing.T
+	list string
+}
+
+func (p priceListOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/v1/pricing") || r.Header.Get("Authorization") != "" {
+		return noNetwork{p.t}.RoundTrip(r)
+	}
+	if p.list == "" {
+		return nil, errors.New("connection refused")
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(p.list)), Request: r}, nil
 }
 
 // --dry-run prints the request each command would send, headers and all
@@ -328,5 +357,73 @@ func TestADryRunOfAnIntegrationChecksTheInputAndSendsOnlyTheManifestRead(t *test
 	asked = nil
 	if got := invoke(t, []string{"integrations", "run", "yelp", "menu", "--dry-run"}, base, ""); got.status != exitAuth || len(asked) != 0 {
 		t.Errorf("keyless: exit %d, asked %v, stderr %q", got.status, asked, got.errors)
+	}
+}
+
+// A dry run quotes String's price list, read without a key, and this
+// release's prices when the list doesn't answer, which it says.
+func TestADryRunQuotesStringsPriceList(t *testing.T) {
+	const higher = `{"free":{"per1kUsd":{"browserPremium":6,"search":1.5},"keyless":{"requestsPerDayPerAddress":40,"creditsPerDayPerAddress":80}}}`
+	const carried = " as this release has them, since String's price list didn't answer"
+	const fetchRest = "; it depends on how String fetches the page, and is less on higher plans."
+	key := map[string]string{"STRING_API_KEY": "test-key"}
+	for _, c := range []struct {
+		about  string
+		prices string
+		vars   map[string]string
+		args   []string
+		want   string
+	}{
+		{"a fetch", higher, key, []string{"fetch", "https://example.com"}, "# Cost: up to $0.006 for the fetch, at Starter rates" + fetchRest},
+		{"a search with --aiOverview", higher, key, []string{"search", "coffee", "--aiOverview"}, "# Cost: up to $0.003 a page of about ten results, at Starter rates; less on higher plans."},
+		{"a keyless fetch", higher, nil, []string{"fetch", "https://example.com"}, "# Cost: nothing, keyless: 1 of the 40 requests and 1 of the 80 credits an IP address has a day."},
+		{"a list without the keyless allowance", `{"free":{"per1kUsd":{"browserPremium":6,"search":1.5},"keyless":null}}`, nil, []string{"search", "coffee"}, "# Cost: nothing, keyless: 1 of the 50 requests and 5 of the 100 credits an IP address has a day."},
+		{"no list", "", key, []string{"fetch", "https://example.com"}, "# Cost: up to $0.0048 for the fetch, at Starter rates" + carried + fetchRest},
+		{"a list without rates", `{"free":{"per1kUsd":null}}`, key, []string{"search", "coffee"}, "# Cost: up to $0.0012 a page of about ten results, at Starter rates" + carried + "; less on higher plans."},
+		{"a list without a search rate", `{"free":{"per1kUsd":{"browserPremium":6}}}`, key, []string{"fetch", "https://example.com"}, "# Cost: up to $0.0048 for the fetch, at Starter rates" + carried + fetchRest},
+		{"a list that isn't JSON", "<html>", key, []string{"fetch", "https://example.com"}, "# Cost: up to $0.0048 for the fetch, at Starter rates" + carried + fetchRest},
+	} {
+		vars := map[string]string{}
+		maps.Copy(vars, c.vars)
+
+		got := dryRunPriced(t, c.prices, vars, execCtx{}, append(c.args, "--dry-run")...)
+
+		if lines := strings.Split(got.output, "\n"); got.status != 0 || got.errors != "" || len(lines) < 2 || lines[1] != c.want {
+			t.Errorf("%s: exit %d, stderr %q, stdout:\n%s\nwant the line\n%s", c.about, got.status, got.errors, got.output, c.want)
+		}
+	}
+}
+
+// When this machine's last keyless call today left too little for the call,
+// a dry run says String would ask for a payment, which string can't make.
+func TestADryRunSaysWhenTheKeylessAllowanceCantPayForTheCall(t *testing.T) {
+	home := t.TempDir()
+	path, _ := keylessStatePath(envOf(map[string]string{"HOME": home}))
+	none, few, plenty := int64(0), int64(4), int64(87)
+	earlier, yesterday := dryRunNow.Add(-28*time.Minute), dryRunNow.Add(-15*time.Hour)
+	payment := func(left, most string) string {
+		return "# Cost: more than today's keyless allowance has left: " + left + " were left after this machine's last keyless call, at 14:02 UTC. String would then ask for up to " + most + " for the call, paid per call, which string can't do yet; string login gets a key."
+	}
+	for _, c := range []struct {
+		about string
+		state keylessState
+		args  []string
+		want  string
+	}{
+		{"no request left", keylessState{RequestsRemaining: &none, CreditsRemaining: &plenty, At: earlier}, []string{"fetch", "https://example.com"}, payment("0 requests and 87 credits", "$0.0048")},
+		{"too few credits for a search", keylessState{RequestsRemaining: &plenty, CreditsRemaining: &few, At: earlier}, []string{"search", "coffee"}, payment("87 requests and 4 credits", "$0.0012")},
+		{"too few credits for --executeJS", keylessState{CreditsRemaining: &few, At: earlier}, []string{"fetch", "https://example.com", "--executeJS"}, payment("4 credits", "$0.0048")},
+		{"enough credits for a fetch", keylessState{RequestsRemaining: &plenty, CreditsRemaining: &few, At: earlier}, []string{"fetch", "https://example.com"}, "# Cost: nothing, keyless: 1 of the 50 requests and 1 of the 100 credits an IP address has a day; 87 requests and 4 credits were left after this machine's last keyless call, at 14:02 UTC."},
+		{"none left yesterday", keylessState{RequestsRemaining: &none, CreditsRemaining: &none, At: yesterday}, []string{"fetch", "https://example.com"}, "# Cost: nothing, keyless: 1 of the 50 requests and 1 of the 100 credits an IP address has a day."},
+	} {
+		if err := writePrivate(path, c.state); err != nil {
+			t.Fatal(err)
+		}
+
+		got := dryRunAt(t, map[string]string{"HOME": home}, execCtx{}, append(c.args, "--dry-run")...)
+
+		if lines := strings.Split(got.output, "\n"); got.status != 0 || len(lines) < 2 || lines[1] != c.want {
+			t.Errorf("%s: exit %d, stderr %q, stdout:\n%s\nwant the line\n%s", c.about, got.status, got.errors, got.output, c.want)
+		}
 	}
 }

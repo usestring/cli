@@ -62,6 +62,15 @@ func lastKeyless(env func(string) (string, bool)) *keylessState {
 	return &state
 }
 
+// lacks reports whether the state says what was left today can't pay for a
+// keyless call of credits: no request left, or fewer credits.
+func (s *keylessState) lacks(now time.Time, credits int) bool {
+	if s == nil || s.At.UTC().Format(time.DateOnly) != now.UTC().Format(time.DateOnly) {
+		return false
+	}
+	return s.RequestsRemaining != nil && *s.RequestsRemaining < 1 || s.CreditsRemaining != nil && *s.CreditsRemaining < int64(credits)
+}
+
 // leftToday is what the state says was left of today's keyless allowance,
 // such as "41 requests and 87 credits", or "" when it is from another UTC
 // day than now or says nothing of it.
