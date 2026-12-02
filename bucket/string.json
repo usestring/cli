@@ -1,17 +1,17 @@
 {
     "##": "The release workflow writes this file with tools/release for each release and commits it to main, so a change to it belongs in tools/release.",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "description": "Command-line access to String Web Access",
     "homepage": "https://github.com/usestring/cli",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/usestring/cli/releases/download/v0.3.1/string_windows_amd64.zip",
-            "hash": "5db6c24cb71859896ebf860476ed57f96ab8a2731524cabf6eedfd38093154ac"
+            "url": "https://github.com/usestring/cli/releases/download/v0.3.2/string_windows_amd64.zip",
+            "hash": "28ce03d27d61008404d623ab1e8fe9ff20ff390fd6dc1cb0d1dc324e7f98c029"
         },
         "arm64": {
-            "url": "https://github.com/usestring/cli/releases/download/v0.3.1/string_windows_arm64.zip",
-            "hash": "db015c179b6c51c02b8bbf9c7779112e98d173e224999bf1332b8046e953942a"
+            "url": "https://github.com/usestring/cli/releases/download/v0.3.2/string_windows_arm64.zip",
+            "hash": "17973caccb8218747b9bff46b54a6a0cf34bae0755da473d6b346c2430b13d7e"
         }
     },
     "bin": "string.exe",
