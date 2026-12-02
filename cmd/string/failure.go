@@ -277,6 +277,14 @@ func report(w io.Writer, err error, asJSON bool) int {
 		fmt.Fprintln(w, f)
 		return f.exit
 	}
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	encoder.Encode(map[string]any{"error": f.envelope()})
+	return f.exit
+}
+
+// envelope is the object of the --json error envelope for f.
+func (f *failure) envelope() map[string]any {
 	message := f.message
 	if f.summary != "" {
 		message = f.summary
@@ -305,10 +313,7 @@ func report(w io.Writer, err error, asJSON bool) int {
 	if len(f.nextActions) > 0 {
 		envelope["next_actions"] = f.nextActions
 	}
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false)
-	encoder.Encode(map[string]any{"error": envelope})
-	return f.exit
+	return envelope
 }
 
 // refusal is the JSON body of an API error. Older API versions send only

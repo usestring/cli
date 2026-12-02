@@ -189,6 +189,16 @@ Then it shows the crawl's progress. A person at a terminal sees one line redrawn
 
 Under a coding agent the wait stops after 90 seconds, under the 2 minutes some agents allow a command. `--timeout DURATION` sets another limit for anyone, and `--timeout 0` none; otherwise a person or a script waits until the crawl ends. A wait that reaches its limit exits 7 with code `wait_timeout`, prints the last status on stdout, and names the command that resumes it. So does a status this version of `string` doesn't know. The crawl keeps running either way, as it does when you interrupt the wait, and `string sitemap status JOB_ID --wait` picks it back up.
 
+`--events` prints the wait on stdout as it goes, one JSON object a line, for a program to follow. `job.started` comes when the wait begins, with the command that resumes it, and `job.progress` after each read of the crawl's status while it runs, about every 3 seconds. The last record is a `result`, the job as `--wait` prints it, or an `error`, the `--json` error object, whatever stops the wait, Ctrl-C included. Each record's `type` comes first:
+
+```
+{"type":"job.started","jobId":"JOB_ID","status":"running","at":"2026-12-02T19:10:01Z","resume":"string sitemap status JOB_ID --wait --events"}
+{"type":"job.progress","jobId":"JOB_ID","pagesProcessed":409,"pagesQueued":641,"elapsedSeconds":15}
+{"type":"result","jobId":"JOB_ID","status":"completed","pagesProcessed":1050,"next_commands":[…]}
+```
+
+stderr keeps its lines and the error, as without `--events`. A command refused before it sends anything, such as one without a key, prints no records. `--events` needs `--wait`, and takes neither `-o FILE` nor `--fields`.
+
 ## Site integrations
 
 A [site integration](https://docs.usestring.ai/sites) is a set of typed actions over one website. For example, `reddit post` reads a post with its whole comment tree, and `yelp business` reads business records. An action takes an input and returns rows in a fixed shape. Most actions bill the requests they make, like fetches. Some bill per row returned instead: the Reddit actions do, and each post and each comment is a row, so one large thread can cost far more than a fetch. Cap a per-row call with the action's paging or limit flag, such as `--maxPages` on `reddit post`. The response's `billing` block shows how a call was charged, and the [pricing page](https://docs.usestring.ai/get-started/pricing#site-integrations) has the rates.

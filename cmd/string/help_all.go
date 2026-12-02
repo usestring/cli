@@ -54,7 +54,7 @@ var (
 	askExits = []int{0, 1, 2, 3, 5, 6, 7}
 	// basicExits are those of a command that can only fail or be misused.
 	basicExits = []int{0, 1, 2}
-	jobFlags   = []string{"wait", "output"}
+	jobFlags   = []string{"wait", "events", "output"}
 	listFlags  = []string{"limit", "offset", "all", "output"}
 )
 

@@ -378,6 +378,7 @@ var commandDocs = map[string]commandDoc{
 		flags: []flagDoc{
 			{name: "approve", about: "approve the quote at once", scope: " (submit only)"},
 			{name: "wait", about: "wait for the crawl to end: 90s at most under an agent"},
+			{name: "events", about: "print the wait on stdout as it goes, one JSON object a line: job.started, job.progress, and last a result or an error", scope: ", with --wait"},
 			{name: "limit", value: "N", about: "how many results or jobs to show", scope: ", for results and list"},
 			{name: "offset", value: "N", about: "how many to skip first", scope: ", for results and list"},
 			{name: "all", about: "every record of every page from --offset on, one JSON object a line, in place of --limit's one page", scope: ", for results and list"},
@@ -393,7 +394,7 @@ var commandDocs = map[string]commandDoc{
 		},
 		more: "https://docs.usestring.ai/api-reference/sitemap",
 		leaves: []leaf{
-			{path: "sitemap submit", args: []string{"URL"}, line: "quote a crawl; --approve starts it", costs: "key; spends on --approve", effects: "spend", flags: []string{"approve", "wait", "output", "input", "maxPages", "maxDepth", "pathPrefix", "budgetUsd", "useSitemap"}, exits: requestExits, stdout: "application/json", json: true},
+			{path: "sitemap submit", args: []string{"URL"}, line: "quote a crawl; --approve starts it", costs: "key; spends on --approve", effects: "spend", flags: []string{"approve", "wait", "events", "output", "input", "maxPages", "maxDepth", "pathPrefix", "budgetUsd", "useSitemap"}, exits: requestExits, stdout: "application/json", json: true},
 			{path: "sitemap approve", args: []string{"JOB_ID"}, line: "start a quoted crawl; --wait", costs: "key; spends the quote", effects: "spend", flags: jobFlags, exits: requestExits, stdout: "application/json", json: true},
 			{path: "sitemap status", args: []string{"JOB_ID"}, line: "a crawl's state; --wait follows it", costs: "key", effects: "read", flags: jobFlags, examples: []string{"string sitemap status JOB_ID --wait"}, exits: askExits, stdout: "application/json", json: true},
 			{path: "sitemap results", args: []string{"JOB_ID"}, line: "a crawl's pages; --limit N --offset N --all", costs: "key", effects: "read", flags: listFlags, exits: askExits, stdout: "application/json", json: true, records: "urls"},
@@ -776,6 +777,8 @@ its runner cuts the output.
                         or wait lines. Errors and the keyless allowance stay
   --all                 sitemap results and list print every record of every
                         page, one JSON object a line (NDJSON)
+  --events              sitemap's --wait prints the wait as it goes, one JSON
+                        object a line, the last a result or an error
   --max-tokens N        fetch prints about N tokens, and stderr says which part
   --offset N            it is and the next part's command; parts after the
                         first come from a local copy, at no cost

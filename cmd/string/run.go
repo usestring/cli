@@ -79,6 +79,8 @@ type runtime struct {
 	// random gives a number from 0 up to 1, which spreads out the waits
 	// before retries: rand.Float64, unless a test gives its own.
 	random func() float64
+	// events writes a crawl's wait as records on stdout, for --events.
+	events *eventStream
 }
 
 func (rt runtime) binary() (string, error) {
@@ -133,8 +135,10 @@ type operation struct {
 	flagged []string
 	// approve and wait carry a sitemap job on after this call: approve the
 	// quote, then wait for the crawl to end. job is the id when known.
+	// events is --events, which prints the wait as records on stdout.
 	approve bool
 	wait    bool
+	events  bool
 	job     string
 	// alreadyIn are the job's statuses in which this call would change
 	// nothing, as approving a crawl that runs does, and already says so. The
@@ -885,16 +889,26 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, nil
 	}
 	action := list[0]
-	parsed, err := parse(list[1:], spec{options: []string{"limit", "offset", "output"}, switches: []string{"approve", "wait", "all"}, fields: sitemapFields})
+	parsed, err := parse(list[1:], spec{options: []string{"limit", "offset", "output"}, switches: []string{"approve", "wait", "all", "events"}, fields: sitemapFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
 	limit, hasLimit := parsed.value("limit")
 	offset, hasOffset := parsed.value("offset")
-	approve, wait, all := parsed.switches["approve"], parsed.switches["wait"], parsed.switches["all"]
+	approve, wait, all, events := parsed.switches["approve"], parsed.switches["wait"], parsed.switches["all"], parsed.switches["events"]
 	errPaging := errors.New("--limit and --offset apply to list or results")
 	if all && action != "results" && action != "list" {
 		return nil, errors.New("--all applies to sitemap results or list")
+	}
+	if events {
+		switch output := parsed.values["output"]; {
+		case action != "submit" && action != "approve" && action != "status":
+			return nil, errors.New("--events applies to sitemap submit, approve or status, with --wait")
+		case !wait:
+			return nil, errors.New("--events prints a wait as it goes, so it needs --wait")
+		case output != "" && output != "-":
+			return nil, errors.New("--events prints its records on stdout, and -o saves to a file; use one or the other")
+		}
 	}
 	if action != "submit" {
 		if fields := flagged(parsed); len(fields) > 0 {
@@ -927,7 +941,7 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 			return nil, err
 		}
 		body["url"] = target
-		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, changes: true, note: note}, nil
+		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, events: events, changes: true, note: note}, nil
 	}
 	if _, ok := parsed.value("input"); ok {
 		return nil, errors.New("--input applies only to sitemap submit")
@@ -949,7 +963,7 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 			return nil, errPaging
 		}
 		methods := map[string]string{"approve": "POST", "status": "GET", "cancel": "DELETE"}
-		op := &operation{method: methods[action], path: "/sitemap" + id, output: output, wait: wait, job: parsed.positionals[0], changes: action != "status"}
+		op := &operation{method: methods[action], path: "/sitemap" + id, output: output, wait: wait, events: events, job: parsed.positionals[0], changes: action != "status"}
 		switch action {
 		case "approve":
 			// A crawl that runs or has ended after it ran was approved before.
@@ -1194,7 +1208,7 @@ func asksHelp(list []string) bool {
 	return len(list) == 0 || slices.Contains([]string{"", "--help", "help"}, list[0]) || slices.Contains(beforeDashes(list), "--help")
 }
 
-func execute(list []string, rt runtime) error {
+func execute(list []string, rt runtime) (err error) {
 	list = helpAnywhere(list)
 	// --help before a command asks for that command's help.
 	if len(list) > 1 && list[0] == "--help" && !strings.HasPrefix(list[1], "-") {
@@ -1278,6 +1292,9 @@ func execute(list []string, rt runtime) error {
 	}
 	op.command, op.line = list[0], withSwitches(list, rt.switches)
 	if rt.fields != nil {
+		if op.events {
+			return usage(errors.New("--events prints whole records, and --fields only some fields of one; use one or the other"))
+		}
 		if err := rt.fields.allowsOp(op); err != nil {
 			return err
 		}
@@ -1309,6 +1326,14 @@ func execute(list []string, rt runtime) error {
 	caller := apiClient{rt: rt, base: base, key: key}
 	if op.all {
 		return caller.everyPage(op)
+	}
+	// Once a crawl's wait is under way, its records end with its result or,
+	// whatever stops it, its error. A command refused before it sends
+	// anything prints none.
+	if op.events {
+		caller.rt.events = newEventStream(rt)
+		rt.interrupt.streams(caller.rt.events)
+		defer func() { caller.rt.events.failed(err) }()
 	}
 	started := rt.clock()
 	// The parts of a page after the first come from the local copy the first
@@ -1346,8 +1371,14 @@ func execute(list []string, rt runtime) error {
 		next = sitemapNext(op, data, rt.switches)
 		data = withNext(data, next)
 	}
-	if err := caller.emit(op, data); err != nil {
-		return err
+	switch {
+	case caller.rt.events == nil:
+		if err := caller.emit(op, data); err != nil {
+			return err
+		}
+	case ended == nil:
+		// The job is the last record, as a failed wait's error is.
+		caller.rt.events.result(data)
 	}
 	if len(next) > 0 && !rt.quiet {
 		fmt.Fprint(rt.stderr, nextLine(next))
@@ -1619,8 +1650,13 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 		return data, nil
 	}
 	// The job and the command that resumes the wait come first, so an agent
-	// or a person stopped partway can pick the crawl up again.
-	resume := c.rt.suggested("sitemap", "status", job, "--wait")
+	// or a person stopped partway can pick the crawl up again. A wait that
+	// prints its records goes on printing them when resumed.
+	wait := []string{"--wait"}
+	if op.events {
+		wait = append(wait, "--events")
+	}
+	resume := c.rt.suggested(append([]string{"sitemap", "status", job}, wait...)...)
 	first := "job " + job
 	var now struct {
 		Status string `json:"status"`
@@ -1634,6 +1670,7 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 	if !c.rt.quiet {
 		fmt.Fprintf(c.rt.stderr, "%s · resume: %s\n", first, resume)
 	}
+	c.rt.events.started(job, now.Status, c.rt.clock(), resume)
 	defer c.rt.interrupt.note("the crawl "+job+" keeps running", resume)()
 
 	w := newWaiter(c.rt, started)
@@ -1668,7 +1705,7 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 		case "canceled":
 			return status, &failure{exit: exitFailure, code: "crawl_canceled", message: "The crawl was canceled."}
 		case "awaiting_approval":
-			approve := approveStep(job, string(quote.Cost), c.rt.switches)
+			approve := approveStep(job, string(quote.Cost), slices.Concat(wait[1:], c.rt.switches))
 			return status, &failure{exit: exitUsage, code: "awaiting_approval", message: "The crawl is waiting for approval.", nextStep: "run `" + approve.Command + "`", next: []nextCommand{approve}}
 		case "running":
 		default:
@@ -1681,6 +1718,7 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 		}
 		w.progress(fmt.Sprintf("Crawling: %d pages done, %d queued", state.Processed, state.Pending),
 			fmt.Sprintf("running · %s done, %s queued", count(state.Processed, "page"), thousands(state.Pending)))
+		c.rt.events.progress(job, state.Processed, state.Pending, c.rt.clock().Sub(started))
 		w.pause(crawlPoll)
 	}
 }
