@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,14 +161,18 @@ func targets(names string, home string, env func(string) (string, bool)) ([]agen
 }
 
 func initCommand(list []string, rt runtime) error {
-	parsed, err := parse(list, spec{options: []string{"agent", "device-name"}, switches: []string{"no-mcp", "no-login", "browser", "dry-run"}})
+	parsed, err := parse(list, spec{options: []string{"agent", "device-name"}, switches: []string{"no-mcp", "no-login", "browser", "dry-run", "agents-md"}})
 	if err != nil {
 		return usage(err)
 	}
 	if parsed.help {
 		return write(rt.stdout, []byte(helpFor("init")))
 	}
-	if err := expectPositionals(parsed.positionals, 0, "string init [--agent NAME[,NAME...]] [--no-mcp] [--no-login] [--browser] [--device-name NAME] [--dry-run]"); err != nil {
+	// The one argument init takes is where --agents-md writes.
+	project := ""
+	if parsed.switches["agents-md"] && len(parsed.positionals) == 1 && parsed.positionals[0] != "" {
+		project = parsed.positionals[0]
+	} else if err := expectPositionals(parsed.positionals, 0, "string init [--agent NAME[,NAME...]] [--no-mcp] [--no-login] [--browser] [--device-name NAME] [--dry-run] [--agents-md [PATH]]"); err != nil {
 		return usage(err)
 	}
 	if _, ok := parsed.value("input"); ok {
@@ -235,6 +240,9 @@ func initCommand(list []string, rt runtime) error {
 	}
 	if !parsed.switches["no-mcp"] {
 		r.addMCP(chosen, home)
+	}
+	if parsed.switches["agents-md"] {
+		r.agentsMd(project)
 	}
 	if _, err := rt.lookPath("string"); err != nil {
 		hint := "Agents run the skill's commands as `string`, which is not on your PATH. " + pathHint(rt)
@@ -469,6 +477,88 @@ func initWrote(dir string, info fs.FileInfo) bool {
 	front, ok := strings.CutPrefix(strings.ReplaceAll(string(data), "\r\n", "\n"), "---\n")
 	front, _, closed := strings.Cut(front, "\n---\n")
 	return ok && closed && slices.Contains(strings.Split(front, "\n"), "name: "+skillName)
+}
+
+// agentsMdHeading starts the section that --agents-md adds. A file that has
+// the heading keeps the section it has.
+const agentsMdHeading = "## Web pages and search"
+
+// agentsMdSection is the two lines that --agents-md adds to a project's
+// AGENTS.md, which tell its agents when to use string.
+const agentsMdSection = agentsMdHeading + "\nWhen curl or WebFetch returns a blocked, empty or JavaScript-only page, use `string fetch URL` (or `string search \"…\"`); `string help --all` lists the rest.\n"
+
+// agentsMd adds the section to the project file that named picks: a file, the
+// AGENTS.md in a directory, or with nothing named the AGENTS.md here. Where
+// there is no AGENTS.md but a CLAUDE.md, it goes there.
+func (r *initRun) agentsMd(named string) {
+	path := named
+	if named == "" || isDir(named) || strings.HasSuffix(named, "/") || strings.HasSuffix(named, string(filepath.Separator)) {
+		dir := cmp.Or(named, ".")
+		path = filepath.Join(dir, "AGENTS.md")
+		if _, err := os.Stat(path); err != nil && fileExists(filepath.Join(dir, "CLAUDE.md")) {
+			path = filepath.Join(dir, "CLAUDE.md")
+		}
+	}
+	if full, err := filepath.Abs(path); err == nil {
+		path = full
+	}
+	entry := &initAgentsMd{Path: path}
+	r.result.AgentsMd = entry
+	data, err := os.ReadFile(path)
+	created := errors.Is(err, fs.ErrNotExist)
+	if err == nil && slices.ContainsFunc(strings.Split(string(data), "\n"), func(line string) bool { return strings.TrimSpace(line) == agentsMdHeading }) {
+		entry.Status = "unchanged"
+		fmt.Fprintf(&r.report, "\n%s already has a section on web pages and search.\n", path)
+		return
+	}
+	section := agentsMdSection
+	if len(data) > 0 {
+		// A blank line before the heading, as Markdown wants.
+		section = "\n" + section
+		if !bytes.HasSuffix(data, []byte("\n")) {
+			section = "\n" + section
+		}
+	}
+	if err == nil || created {
+		if !r.dry {
+			err = appendTo(path, section)
+		} else if created {
+			// The file the run would create needs its directory.
+			_, err = os.Stat(filepath.Dir(path))
+		}
+	}
+	if err != nil {
+		entry.Status, entry.Reason = "failed", err.Error()
+		fmt.Fprintf(&r.report, "\nCould not add two lines on when to use string to %s: %v\n", path, err)
+		return
+	}
+	r.report.WriteString("\n")
+	if created {
+		entry.Status = "created"
+		r.say("Created "+path+" with two lines that tell agents when to use string.", "Would create "+path+" with two lines that tell agents when to use string.")
+		return
+	}
+	entry.Status = "added"
+	r.say("Added two lines to "+path+" that tell agents when to use string.", "Would add two lines to "+path+" that tell agents when to use string.")
+}
+
+// appendTo adds text to the end of the file at path, creating it if need be.
+func appendTo(path, text string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(text)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// fileExists reports whether there is a file, or a link to one, at path.
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // installSkills copies every embedded skill into dir, replacing an older copy.

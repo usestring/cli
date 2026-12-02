@@ -445,12 +445,13 @@ var commandDocs = map[string]commandDoc{
 		summary: "install the string-cli skill for your coding agents",
 		usage: []string{
 			"string init [--agent NAME[,NAME...]] [--no-mcp] [--no-login] [--browser]",
-			"            [--device-name NAME] [--dry-run]",
+			"            [--device-name NAME] [--dry-run] [--agents-md [PATH]]",
 		},
 		examples: []string{
 			"string init",
 			"string init --agent claude-code --no-login",
 			"string init --dry-run --json",
+			"string init --agents-md",
 		},
 		returns: []string{
 			"stdout   where it installed the skill: ~/.agents/skills, which most agents",
@@ -469,6 +470,7 @@ var commandDocs = map[string]commandDoc{
 			{name: "browser", about: "sign in as string login --browser does"},
 			{name: "device-name", value: "NAME", about: "the machine's name in the new key's name"},
 			dryRunFlag,
+			{name: "agents-md", about: "tell agents in ./AGENTS.md, or PATH, when to use string"},
 		},
 		more: "https://github.com/usestring/cli#agent-skills",
 		leaves: []leaf{

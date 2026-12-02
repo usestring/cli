@@ -20,6 +20,8 @@ type initResult struct {
 	OK     bool        `json:"ok"`
 	DryRun bool        `json:"dryRun"`
 	Agents []initAgent `json:"agents"`
+	// AgentsMd is the project file that --agents-md adds its two lines to.
+	AgentsMd *initAgentsMd `json:"agentsMd,omitempty"`
 	// Notes are what init says that belongs to no agent, such as that string
 	// is not on PATH.
 	Notes        []string      `json:"notes,omitempty"`
@@ -58,6 +60,15 @@ type initMCP struct {
 	As      string `json:"as,omitempty"`
 	Docs    string `json:"docs,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+}
+
+// initAgentsMd is the project file that tells agents when to use string.
+// Status is added, created where there was no file, unchanged where the file
+// has the section already, or failed (with Reason).
+type initAgentsMd struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // initAuth is the key init leaves: key when one was set, trial when it
