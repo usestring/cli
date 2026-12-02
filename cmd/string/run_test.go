@@ -728,6 +728,26 @@ func TestIntegrationsListAndRunTakeTheInputFieldsAsFlags(t *testing.T) {
 	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--post", "1xapaw7"}, baseURL, ""); got.status != 3 || !strings.Contains(got.errors, "needs a key") {
 		t.Errorf("keyless run %+v", got)
 	}
+	// An action's help needs no key and reads the manifest once, and it
+	// gives that action, not the whole site.
+	for _, c := range []struct {
+		key  string
+		help string
+	}{{"", "--help"}, {"", "-h"}, {"test-key", "--help"}} {
+		before := len(authorized)
+		got := invoke(t, []string{"integrations", "run", "reddit", "post", c.help}, baseURL, c.key)
+		want := "string integrations run reddit post\n  Read one Reddit post and its comment tree.\n  --post TEXT\n      (required) The post's URL or id.\n"
+		example := "  Example: string integrations run reddit post --post https://www.reddit.com/r/golang/comments/1xapaw7/ --maxPages 3\n"
+		if got.status != 0 || !strings.HasPrefix(got.output, want) || !strings.HasSuffix(got.output, example) || strings.Contains(got.output, "comment trees") || len(authorized)-before != 1 || authorized[before] != (c.key != "") {
+			t.Errorf("run %s with key %q: %+v, after %d requests", c.help, c.key, got, len(authorized)-before)
+		}
+	}
+	// After --, --help is an argument, so a run without a key is refused
+	// before it sends anything.
+	requests := len(authorized)
+	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--", "--help"}, baseURL, ""); got.status != 3 || !strings.Contains(got.errors, "needs a key") || len(authorized) != requests {
+		t.Errorf("keyless run with --help after --: %+v, after %d requests", got, len(authorized)-requests)
+	}
 	if len(posts) != 1 {
 		t.Errorf("refused runs reached the API: %v", posts)
 	}

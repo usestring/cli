@@ -430,7 +430,7 @@ var commandDocs = map[string]commandDoc{
 			"exit     0 ok · 2 bad input · 3 needs a key · 4 out of credit · 6 the site or",
 			"         String failed · 7 timed out",
 		},
-		cost: "list is free and needs no key. run needs one: most actions bill the requests\nthey make, some bill per row. Prices:\nhttps://docs.usestring.ai/get-started/pricing#site-integrations",
+		cost: "list, and run SITE ACTION --help, are free and need no key. run needs one:\nmost actions bill the requests they make, some bill per row. Prices:\nhttps://docs.usestring.ai/get-started/pricing#site-integrations",
 		flags: append([]flagDoc{
 			{name: "FIELD", value: "VALUE", about: "a field of the action's input, spelled as the field: the post field is --post. A list field takes one item per flag, or a JSON array."},
 			dryRunFlag,

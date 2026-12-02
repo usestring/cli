@@ -17,21 +17,24 @@ import (
 // integrationSite is one site's entry in the catalog or its manifest. Only
 // the manifest carries each action's input schema and examples.
 type integrationSite struct {
-	Name        string `json:"name"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Version     string `json:"version"`
-	Actions     []struct {
-		Name        string      `json:"name"`
-		Description string      `json:"description"`
-		Input       inputSchema `json:"input"`
-		Examples    []struct {
-			Input map[string]any `json:"input"`
-		} `json:"examples"`
-		// Requests and Billing are what a run costs, as the action lists it.
-		Requests requestBand   `json:"requests"`
-		Billing  actionBilling `json:"billing"`
-	} `json:"actions"`
+	Name        string              `json:"name"`
+	Title       string              `json:"title"`
+	Description string              `json:"description"`
+	Version     string              `json:"version"`
+	Actions     []integrationAction `json:"actions"`
+}
+
+// integrationAction is one of a site's actions.
+type integrationAction struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Input       inputSchema `json:"input"`
+	Examples    []struct {
+		Input map[string]any `json:"input"`
+	} `json:"examples"`
+	// Requests and Billing are what a run costs, as the action lists it.
+	Requests requestBand   `json:"requests"`
+	Billing  actionBilling `json:"billing"`
 }
 
 // inputSchema is an action's input, a JSON Schema object.
@@ -447,22 +450,29 @@ func listIntegrations(caller apiClient, list []string) error {
 	for _, site := range catalog.Sites {
 		fmt.Fprintf(&out, "%s %s: %s\n", site.Name, site.Version, site.Description)
 		for _, action := range site.Actions {
-			names := flagOrder(action.Input.Properties, action.Input.Required)
-			fmt.Fprintf(&out, "\nstring integrations run %s %s\n  %s\n", site.Name, action.Name, action.Description)
-			for _, name := range names {
-				property := action.Input.Properties[name]
-				required := ""
-				if slices.Contains(action.Input.Required, name) {
-					required = "(required) "
-				}
-				fmt.Fprintf(&out, "  --%s%s\n      %s%s\n", name, property.hint(), required, property.Description)
-			}
-			if len(action.Examples) > 0 {
-				fmt.Fprintf(&out, "  Example: string integrations run %s %s%s\n", site.Name, action.Name, exampleFlags(action.Examples[0].Input, names))
-			}
+			out.WriteString("\n")
+			writeAction(&out, site.Name, action)
 		}
 	}
 	return write(caller.rt.stdout, []byte(out.String()))
+}
+
+// writeAction writes how to run one of site's actions: the command, what it
+// does, each flag with what it takes, the required ones first, and an example.
+func writeAction(out *strings.Builder, site string, action integrationAction) {
+	names := flagOrder(action.Input.Properties, action.Input.Required)
+	fmt.Fprintf(out, "string integrations run %s %s\n  %s\n", site, action.Name, action.Description)
+	for _, name := range names {
+		property := action.Input.Properties[name]
+		required := ""
+		if slices.Contains(action.Input.Required, name) {
+			required = "(required) "
+		}
+		fmt.Fprintf(out, "  --%s%s\n      %s%s\n", name, property.hint(), required, property.Description)
+	}
+	if len(action.Examples) > 0 {
+		fmt.Fprintf(out, "  Example: string integrations run %s %s%s\n", site, action.Name, exampleFlags(action.Examples[0].Input, names))
+	}
 }
 
 func runIntegration(caller apiClient, list []string) error {
@@ -473,7 +483,10 @@ func runIntegration(caller apiClient, list []string) error {
 		return usage(fmt.Errorf("Usage: string integrations run SITE ACTION [--FIELD VALUE ...]"))
 	}
 	siteName, actionName := list[0], list[1]
-	if caller.key == "" {
+	// An action's help comes from its manifest, which needs no key. Any -h
+	// is --help by now, and a --help after -- is an argument, not a request.
+	help := slices.Contains(beforeDashes(list[2:]), "--help")
+	if caller.key == "" && !help {
 		return &failure{
 			exit:     exitAuth,
 			code:     "key_required",
@@ -508,7 +521,9 @@ func runIntegration(caller apiClient, list []string) error {
 			return usage(err)
 		}
 		if parsed.help {
-			return listIntegrations(caller, []string{siteName})
+			var out strings.Builder
+			writeAction(&out, site.Name, action)
+			return write(caller.rt.stdout, []byte(out.String()))
 		}
 		if len(parsed.positionals) > 0 {
 			return usage(fmt.Errorf("Unexpected argument %q: every input is a flag, such as --%s", parsed.positionals[0], firstOr(flagOrder(action.Input.Properties, action.Input.Required), "FIELD")))
