@@ -415,7 +415,7 @@ var commandDocs = map[string]commandDoc{
 	"integrations": {
 		summary: "run typed actions over one website, such as reddit post",
 		usage: []string{
-			"string integrations list                 every site and its actions",
+			"string integrations list                 every site, a line each with its actions",
 			"string integrations list SITE            SITE's actions, each with its flags",
 			"string integrations run SITE ACTION [--FIELD VALUE ...]",
 			"string integrations                      the same as string integrations list",
@@ -434,11 +434,12 @@ var commandDocs = map[string]commandDoc{
 		flags: append([]flagDoc{
 			{name: "FIELD", value: "VALUE", about: "a field of the action's input, spelled as the field: the post field is --post. A list field takes one item per flag, or a JSON array."},
 			dryRunFlag,
+			{name: "full", about: "what each action does, too"},
 		}, outputFlags...),
 		more: "https://docs.usestring.ai/sites",
 		leaves: []leaf{
-			{path: "integrations list", args: []string{"[SITE]"}, aliases: []string{"integrations"}, line: "sites and their actions; SITE's flags", costs: "free, no key", keyless: true, effects: "read", flags: []string{}, exits: askExits, stdout: "text/plain", json: true, records: "sites"},
-			{path: "integrations run", args: []string{"SITE", "ACTION"}, line: "one action; --FIELD VALUE per input field", costs: "key; per request or row", effects: "spend", exits: requestExits, stdout: "application/json", json: true, records: "data"},
+			{path: "integrations list", args: []string{"[SITE]"}, aliases: []string{"integrations"}, line: "sites and their actions; SITE's flags", costs: "free, no key", keyless: true, effects: "read", flags: []string{"full"}, exits: askExits, stdout: "text/plain", json: true, records: "sites"},
+			{path: "integrations run", args: []string{"SITE", "ACTION"}, line: "one action; --FIELD VALUE per input field", costs: "key; per request or row", effects: "spend", flags: []string{"FIELD", "dry-run", "output", "input"}, exits: requestExits, stdout: "application/json", json: true, records: "data"},
 		},
 	},
 	"init": {

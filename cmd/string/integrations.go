@@ -365,6 +365,10 @@ func integrationsCommand(list []string, rt runtime) error {
 	if slices.Contains([]string{"--help", "-h", "help"}, list[0]) {
 		return write(rt.stdout, []byte(helpFor("integrations")))
 	}
+	// string integrations --full is string integrations list --full.
+	if strings.HasPrefix(list[0], "-") {
+		list = append([]string{"list"}, list...)
+	}
 	key, err := apiKey(rt.env)
 	if err != nil {
 		return &failure{exit: exitAuth, code: "invalid_key", message: err.Error()}
@@ -384,7 +388,7 @@ func integrationsCommand(list []string, rt runtime) error {
 }
 
 func listIntegrations(caller apiClient, list []string) error {
-	parsed, err := parseArgs(list)
+	parsed, err := parse(list, spec{switches: []string{"full"}})
 	if err != nil {
 		return usage(err)
 	}
@@ -412,13 +416,31 @@ func listIntegrations(caller apiClient, list []string) error {
 		return err
 	}
 	var out strings.Builder
-	if len(parsed.positionals) == 0 {
+	if len(parsed.positionals) == 0 && parsed.switches["full"] {
 		fmt.Fprintf(&out, "%d site integrations. string integrations list SITE shows an action's flags.\n", len(catalog.Sites))
 		for _, site := range catalog.Sites {
 			fmt.Fprintf(&out, "\n%-14s %s\n", site.Name, brief(site.Description))
 			for _, action := range site.Actions {
 				fmt.Fprintf(&out, "  %-12s %s\n", action.Name, brief(action.Description))
 			}
+		}
+		return write(caller.rt.stdout, []byte(out.String()))
+	}
+	// The catalog is one line a site, its name and its actions' names, so
+	// that a reader finds a site without paging through what each action
+	// does: --full says that, and list SITE gives an action's flags.
+	if len(parsed.positionals) == 0 {
+		width := 0
+		for _, site := range catalog.Sites {
+			width = max(width, len(site.Name))
+		}
+		fmt.Fprintf(&out, "%d site integrations and their actions. string integrations list SITE shows an action's flags, and --full what each action does.\n\n", len(catalog.Sites))
+		for _, site := range catalog.Sites {
+			names := make([]string, len(site.Actions))
+			for i, action := range site.Actions {
+				names[i] = action.Name
+			}
+			fmt.Fprintf(&out, "%-*s  %s\n", width, site.Name, strings.Join(names, ", "))
 		}
 		return write(caller.rt.stdout, []byte(out.String()))
 	}

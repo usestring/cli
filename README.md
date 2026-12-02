@@ -231,7 +231,8 @@ stderr keeps its lines and the error, as without `--events`. A command refused b
 A [site integration](https://docs.usestring.ai/sites) is a set of typed actions over one website. For example, `reddit post` reads a post with its whole comment tree, and `yelp business` reads business records. An action takes an input and returns rows in a fixed shape. Most actions bill the requests they make, like fetches. Some bill per row returned instead: the Reddit actions do, and each post and each comment is a row, so one large thread can cost far more than a fetch. Cap a per-row call with the action's paging or limit flag, such as `--maxPages` on `reddit post`. The response's `billing` block shows how a call was charged, and the [pricing page](https://docs.usestring.ai/get-started/pricing#site-integrations) has the rates.
 
 ```bash
-string integrations                     # every site and its actions; no key needed
+string integrations                     # every site, a line each with its actions; no key needed
+string integrations --full              # every site and action, with what each does
 string integrations list reddit         # reddit's actions, each with its flags and an example
 string integrations run reddit post --post https://www.reddit.com/r/technology/comments/1xapaw7/ --maxPages 2
 ```
