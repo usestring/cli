@@ -253,6 +253,14 @@ A command that goes well can end its JSON with `next_commands` too: a crawl's an
 
 Each request to String has a time limit: 120 seconds, 300 for `integrations run`, and 90 for any request under a coding agent, which stays under the 2 minutes some agents allow a command. `--timeout DURATION` sets another, as `90s`, `5m` or a number of seconds, and `--timeout 0` sets none. With `--wait` or `--poll`, it limits the whole wait instead (see [sitemap crawls](#commands) and [keys](#keys)). A request that runs past its limit, or whose answer stops arriving for 60 seconds, exits 7 with code `timeout`, and the error suggests a longer `--timeout`.
 
+`fetch` and `search` send a request again, twice at most, when it got no answer or lost its connection midway, or String answered 502, 503 or 504, or 429 with a `Retry-After` of 10 seconds or less. The first retry waits about half a second and the second about 1.5 seconds, each up to a quarter longer or shorter at random, and never less than a `Retry-After`. An answer that asks for a longer wait is not retried, and neither is one that says `"retryable": false`, a time limit that ran out, a TLS failure or a sandbox that blocks the network. Each retry says so on stderr, unless `-q`, before the error if it comes:
+
+```
+retry 1 of 2 in 0.5s · HTTP 503 from request.usestring.ai
+```
+
+The retries stay within the request's time limit: none starts once its wait would reach the limit, and one that starts may take only what is left. `--retries N` sets how many, and `--retries 0` turns them off. Nothing else is sent again on its own: not `request`, which can change something at the far end, nor `sitemap` or `integrations run`.
+
 Ctrl-C prints what it leaves behind: a crawl or a sign-in that keeps going, with the command that picks it up, or a request that may already have been processed. Under `--json` that is the error envelope, with code `interrupted`. `string` then ends the way SIGINT ends a program, so the shell sees 130 and a script that runs `string` stops too. On Windows it exits 130.
 
 ## Updating

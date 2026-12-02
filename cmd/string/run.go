@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -74,6 +76,9 @@ type runtime struct {
 	// fields is --fields when it was given, which stands in for stdout and
 	// keeps only the fields it names of the JSON printed there.
 	fields *fieldFilter
+	// random gives a number from 0 up to 1, which spreads out the waits
+	// before retries: rand.Float64, unless a test gives its own.
+	random func() float64
 }
 
 func (rt runtime) binary() (string, error) {
@@ -96,6 +101,13 @@ func (rt runtime) clock() time.Time {
 		return time.Now()
 	}
 	return rt.now()
+}
+
+func (rt runtime) draw() float64 {
+	if rt.random == nil {
+		return rand.Float64()
+	}
+	return rt.random()
 }
 
 // openLink opens a link string has already printed in the browser, when
@@ -134,6 +146,10 @@ type operation struct {
 	// changes is set for a call that does something beyond reading, which a
 	// Ctrl-C while it is sent may leave done.
 	changes bool
+	// retries is how many times at most the call is sent again when String
+	// is busy for now or no answer came: --retries, or 2, for fetch and
+	// search, and none for any other call.
+	retries int
 	// note goes to stderr before the call, as when https:// was added to a URL.
 	note string
 	// line is the command as it was given, global switches included, which a
@@ -685,7 +701,7 @@ var sitemapFields = map[string]kind{
 }
 
 func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset"}, fields: fetchFields})
+	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset", "retries"}, fields: fetchFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -712,7 +728,24 @@ func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
 	}
 	body["url"], body["method"], body["format"] = target, "GET", format
 	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), note: note}
+	if err := retriesOf(op, parsed); err != nil {
+		return nil, err
+	}
 	return op, pagesOf(op, parsed)
+}
+
+// retriesOf reads --retries into op: how many times at most a fetch or a
+// search is sent again, 2 unless it says.
+func retriesOf(op *operation, parsed args) error {
+	op.retries = 2
+	if value, ok := parsed.value("retries"); ok {
+		n, err := boundedInteger(value, "--retries", 0, "nonnegative")
+		if err != nil {
+			return err
+		}
+		op.retries = int(n)
+	}
+	return nil
 }
 
 // pagesOf reads --max-tokens and --offset into op: a part of the page, the
@@ -815,7 +848,7 @@ var searchAliases = map[string]string{"count": "searchCount"}
 var searchRecords = map[string]string{"images": "images", "places": "places", "shopping": "products"}
 
 func searchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "limit"}, fields: searchFields, aliases: searchAliases})
+	parsed, err := parse(list, spec{options: []string{"output", "limit", "retries"}, fields: searchFields, aliases: searchAliases})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -829,6 +862,9 @@ func searchCommand(list []string, stdin io.Reader) (*operation, error) {
 	body["query"] = parsed.positionals[0]
 	op := &operation{method: "POST", path: "/search", body: body, output: parsed.values["output"], flagged: flagged(parsed),
 		records: cmp.Or(searchRecords[jsString(field(body, "searchType"))], "results")}
+	if err := retriesOf(op, parsed); err != nil {
+		return nil, err
+	}
 	// --limit cuts the results here, after the API answers: it sends nothing,
 	// so it works without a key and costs nothing.
 	if limit, ok := parsed.value("limit"); ok {
@@ -1326,9 +1362,11 @@ type apiClient struct {
 }
 
 // call sends one API request and returns the response body, or the API's
-// refusal as a failure.
+// refusal as a failure. A fetch or a search is sent again, op.retries times
+// at most, while retryWait says that can help and the request's time limit
+// leaves time for it.
 func (c apiClient) call(op *operation) ([]byte, error) {
-	var payload io.Reader
+	var body []byte
 	if op.body != nil {
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)
@@ -1336,25 +1374,78 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 		if err := encoder.Encode(op.body); err != nil {
 			return nil, err
 		}
-		payload = bytes.NewReader(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")))
+		body = bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
 	}
-	request, err := http.NewRequest(op.method, c.base+op.path, payload)
+	if op.changes {
+		defer c.rt.interrupt.note("the request may already have been processed", "")()
+	}
+	// The retries share the request's limit: each may take only what is left
+	// of it once its wait is over.
+	started, limit, left := c.rt.clock(), c.rt.limit(), time.Duration(0)
+	var header http.Header
+	var data []byte
+	for tries := 0; ; tries++ {
+		var err error
+		if header, data, err = c.attempt(op, body, left); err == nil {
+			break
+		}
+		if tries == op.retries {
+			return nil, err
+		}
+		wait, again := c.retryWait(err, tries)
+		if !again {
+			return nil, err
+		}
+		if limit > 0 {
+			if left = limit - c.rt.clock().Sub(started) - wait; left <= 0 {
+				return nil, err
+			}
+		}
+		if !c.rt.quiet {
+			fmt.Fprintf(c.rt.stderr, "retry %d of %d in %s · %s\n", tries+1, op.retries, briefWait(wait), asFailure(err).headline())
+		}
+		c.rt.pause(wait)
+	}
+	op.siteStatus, op.contentType = header.Get("X-Status-Code"), header.Get("Content-Type")
+	if op.command == "fetch" && announcing(c.rt.env) && !c.rt.quiet {
+		if warning := siteStatusWarning(op.siteStatus, jsString(op.body["url"])); warning != "" {
+			fmt.Fprint(c.rt.stderr, warning)
+		}
+	}
+	if notes := keylessNotes(header); len(notes) > 0 {
+		fmt.Fprintf(c.rt.stderr, "%s\nRan without a key. For more, %s.\n", strings.Join(notes, "\n"), needsKey)
+	}
+	return data, nil
+}
+
+// attempt sends op's request with body once and reads the answer: within
+// left when it is above 0, or else within the request's own limit.
+func (c apiClient) attempt(op *operation, body []byte, left time.Duration) (http.Header, []byte, error) {
+	ctx := context.Background()
+	if left > 0 {
+		// limited reads errTookTooLong as the request's limit, which it names.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, left, errTookTooLong)
+		defer cancel()
+	}
+	var payload io.Reader
+	if body != nil {
+		payload = bytes.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, op.method, c.base+op.path, payload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Any Authorization header, even an empty one, would take the key path.
 	if c.key != "" {
 		request.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	if op.body != nil {
+	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
-	}
-	if op.changes {
-		defer c.rt.interrupt.note("the request may already have been processed", "")()
 	}
 	response, err := c.rt.send(request)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
@@ -1362,21 +1453,18 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 		recordKeyless(c.rt, response.Header)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, httpFailure(response, data, c.key == "")
+		return nil, nil, httpFailure(response, data, c.key == "")
 	}
 	if err != nil {
-		return nil, err
-	}
-	op.siteStatus, op.contentType = response.Header.Get("X-Status-Code"), response.Header.Get("Content-Type")
-	if op.command == "fetch" && announcing(c.rt.env) && !c.rt.quiet {
-		if warning := siteStatusWarning(op.siteStatus, jsString(op.body["url"])); warning != "" {
-			fmt.Fprint(c.rt.stderr, warning)
+		// A time limit's failure says so itself. Anything else cut the
+		// answer off before its end.
+		var f *failure
+		if !errors.As(err, &f) {
+			err = &failure{exit: exitFailure, code: "failed", message: "string lost the connection to " + request.URL.Host + " before the whole answer came."}
 		}
+		return nil, nil, err
 	}
-	if notes := keylessNotes(response.Header); len(notes) > 0 {
-		fmt.Fprintf(c.rt.stderr, "%s\nRan without a key. For more, %s.\n", strings.Join(notes, "\n"), needsKey)
-	}
-	return data, nil
+	return response.Header, data, nil
 }
 
 // emit writes a response to stdout, or to the --output file.

@@ -219,6 +219,9 @@ func helpFor(command string) string {
 	return help
 }
 
+// retriesFlag is --retries, which fetch and search take.
+var retriesFlag = flagDoc{name: "retries", value: "N", about: "retry up to N times, 2 by default, within --timeout: after a lost connection, a 502, 503 or 504, or a 429 that asks for 10s or less; 0 for none"}
+
 // outputFlags are the flags of each command that sends one request and prints
 // its response.
 var outputFlags = []flagDoc{
@@ -258,6 +261,7 @@ var commandDocs = map[string]commandDoc{
 		flags: append([]flagDoc{
 			{name: "max-tokens", value: "N", about: "print about N tokens of the page, cut at a line's end; stderr says which part it is and the next part's command"},
 			{name: "offset", value: "N", about: "start the part N tokens into the page"},
+			retriesFlag,
 		}, outputFlags...),
 		fields: []flagDoc{
 			{name: "format", value: "json|markdown|raw", about: "the response format"},
@@ -320,6 +324,7 @@ var commandDocs = map[string]commandDoc{
 		cost: "Each results page, about ten results, is billed as one search. Without a key a\nsearch costs 5 of the 100 credits a day per IP address, and takes --language,\n--dateRange, --sortBy, --safeSearch, --autocorrect and --verbatim only.",
 		flags: append([]flagDoc{
 			{name: "limit", value: "N", about: "print only the first N results; string cuts them, so it works without a key and costs nothing"},
+			retriesFlag,
 		}, outputFlags...),
 		fields: []flagDoc{
 			{name: "engine", value: "NAME", about: "google (the default), duckduckgo, brave or google_ai_mode"},
@@ -767,8 +772,8 @@ its runner cuts the output.
   -o, --output FILE     the response goes to FILE instead of stdout, and stderr
                         says what was saved: size, tokens, a fetch's status
                         and host, and a Markdown page's outline. -o - is stdout
-  -q, --quiet           no status lines on stderr: no notes, receipts or wait
-                        lines. Errors and the keyless allowance stay
+  -q, --quiet           no status lines on stderr: no notes, receipts, retries
+                        or wait lines. Errors and the keyless allowance stay
   --all                 sitemap results and list print every record of every
                         page, one JSON object a line (NDJSON)
   --max-tokens N        fetch prints about N tokens, and stderr says which part
