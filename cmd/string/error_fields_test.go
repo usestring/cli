@@ -10,15 +10,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runWith runs string with client and the variables in vars, and decodes
-// the --json error on the last line of stderr.
+// the --json error on the last line of stderr. A retry sends at once.
 func runWith(t *testing.T, client *http.Client, vars map[string]string, list ...string) (result, map[string]any) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	vars["HOME"] = t.TempDir()
-	status := run(list, runtime{env: envOf(vars), client: client, stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr})
+	status := run(list, runtime{env: envOf(vars), client: client, stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, sleep: func(time.Duration) {}})
 	got := result{status, stdout.String(), stderr.String()}
 	var envelope struct {
 		Error map[string]any `json:"error"`

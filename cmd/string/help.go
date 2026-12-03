@@ -219,6 +219,9 @@ func helpFor(command string) string {
 	return help
 }
 
+// retriesFlag is --retries, which fetch and search take.
+var retriesFlag = flagDoc{name: "retries", value: "N", about: "retry up to N times, 2 by default, within --timeout: after a lost connection, a 502, 503 or 504, or a 429 that asks for 10s or less; 0 for none"}
+
 // outputFlags are the flags of each command that sends one request and prints
 // its response.
 var outputFlags = []flagDoc{
@@ -258,6 +261,7 @@ var commandDocs = map[string]commandDoc{
 		flags: append([]flagDoc{
 			{name: "max-tokens", value: "N", about: "print about N tokens of the page, cut at a line's end; stderr says which part it is and the next part's command"},
 			{name: "offset", value: "N", about: "start the part N tokens into the page"},
+			retriesFlag,
 		}, outputFlags...),
 		fields: []flagDoc{
 			{name: "format", value: "json|markdown|raw", about: "the response format"},
@@ -320,6 +324,7 @@ var commandDocs = map[string]commandDoc{
 		cost: "Each results page, about ten results, is billed as one search. Without a key a\nsearch costs 5 of the 100 credits a day per IP address, and takes --language,\n--dateRange, --sortBy, --safeSearch, --autocorrect and --verbatim only.",
 		flags: append([]flagDoc{
 			{name: "limit", value: "N", about: "print only the first N results; string cuts them, so it works without a key and costs nothing"},
+			retriesFlag,
 		}, outputFlags...),
 		fields: []flagDoc{
 			{name: "engine", value: "NAME", about: "google (the default), duckduckgo, brave or google_ai_mode"},
@@ -369,10 +374,11 @@ var commandDocs = map[string]commandDoc{
 			"         · 3 needs a key · 4 out of credit · 7 the wait stopped, and the crawl",
 			"         keeps running",
 		},
-		cost: "submit quotes the crawl for nothing. approve, or submit --approve, starts it\nat the quoted cost, which --budgetUsd caps.",
+		cost: "submit quotes the crawl for nothing. approve, or submit --approve, starts it\nat the quoted cost, which --budgetUsd caps. approve on a crawl already approved,\nor cancel on one already canceled, changes nothing: its JSON says\n\"unchanged\":true.",
 		flags: []flagDoc{
 			{name: "approve", about: "approve the quote at once", scope: " (submit only)"},
 			{name: "wait", about: "wait for the crawl to end: 90s at most under an agent"},
+			{name: "events", about: "print the wait on stdout as it goes, one JSON object a line: job.started, job.progress, and last a result or an error", scope: ", with --wait"},
 			{name: "limit", value: "N", about: "how many results or jobs to show", scope: ", for results and list"},
 			{name: "offset", value: "N", about: "how many to skip first", scope: ", for results and list"},
 			{name: "all", about: "every record of every page from --offset on, one JSON object a line, in place of --limit's one page", scope: ", for results and list"},
@@ -388,7 +394,7 @@ var commandDocs = map[string]commandDoc{
 		},
 		more: "https://docs.usestring.ai/api-reference/sitemap",
 		leaves: []leaf{
-			{path: "sitemap submit", args: []string{"URL"}, line: "quote a crawl; --approve starts it", costs: "key; spends on --approve", effects: "spend", flags: []string{"approve", "wait", "output", "input", "maxPages", "maxDepth", "pathPrefix", "budgetUsd", "useSitemap"}, exits: requestExits, stdout: "application/json", json: true},
+			{path: "sitemap submit", args: []string{"URL"}, line: "quote a crawl; --approve starts it", costs: "key; spends on --approve", effects: "spend", flags: []string{"approve", "wait", "events", "output", "input", "maxPages", "maxDepth", "pathPrefix", "budgetUsd", "useSitemap"}, exits: requestExits, stdout: "application/json", json: true},
 			{path: "sitemap approve", args: []string{"JOB_ID"}, line: "start a quoted crawl; --wait", costs: "key; spends the quote", effects: "spend", flags: jobFlags, exits: requestExits, stdout: "application/json", json: true},
 			{path: "sitemap status", args: []string{"JOB_ID"}, line: "a crawl's state; --wait follows it", costs: "key", effects: "read", flags: jobFlags, examples: []string{"string sitemap status JOB_ID --wait"}, exits: askExits, stdout: "application/json", json: true},
 			{path: "sitemap results", args: []string{"JOB_ID"}, line: "a crawl's pages; --limit N --offset N --all", costs: "key", effects: "read", flags: listFlags, exits: askExits, stdout: "application/json", json: true, records: "urls"},
@@ -767,10 +773,12 @@ its runner cuts the output.
   -o, --output FILE     the response goes to FILE instead of stdout, and stderr
                         says what was saved: size, tokens, a fetch's status
                         and host, and a Markdown page's outline. -o - is stdout
-  -q, --quiet           no status lines on stderr: no notes, receipts or wait
-                        lines. Errors and the keyless allowance stay
+  -q, --quiet           no status lines on stderr: no notes, receipts, retries
+                        or wait lines. Errors and the keyless allowance stay
   --all                 sitemap results and list print every record of every
                         page, one JSON object a line (NDJSON)
+  --events              sitemap's --wait prints the wait as it goes, one JSON
+                        object a line, the last a result or an error
   --max-tokens N        fetch prints about N tokens, and stderr says which part
   --offset N            it is and the next part's command; parts after the
                         first come from a local copy, at no cost

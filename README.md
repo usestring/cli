@@ -174,6 +174,8 @@ string sitemap cancel JOB_ID
 
 `--all` prints every record of every page from `--offset` on, one JSON object a line, so `string sitemap results JOB_ID --all --fields url,statusCode` lists a whole crawl. When a page after the first fails, the error gives the `--offset` that reads on from it. With `-o FILE`, the file is written once every page is read.
 
+`approve` on a crawl that was already approved, which runs or has ended, and `cancel` on one already canceled, send nothing that changes it and succeed with the job as it is: its JSON gains `"unchanged":true`, and stderr says so. So running either again, as after a stopped wait, adds no charge.
+
 A sitemap answer's JSON ends with `next_commands` when a step carries the crawl on, and stderr names the first after `next:`. A quote's step approves it, of type `spend`, so it needs the user's go. A running crawl's step waits for it, and a finished one's reads its pages. A page of `results` or `list` with more after it leads to the next page, or, when it was saved with `-o FILE`, to `--all -o FILE`, which writes FILE again with every record from that page on, one JSON object a line.
 
 `--wait` first prints the job and the command that resumes the wait to stderr:
@@ -186,6 +188,16 @@ waiting: running · 409 pages done, 641 queued · 15s
 Then it shows the crawl's progress. A person at a terminal sees one line redrawn in place. Anywhere else, a plain line comes every 15 seconds, which shows progress in CI logs and tells an agent the command is still alive.
 
 Under a coding agent the wait stops after 90 seconds, under the 2 minutes some agents allow a command. `--timeout DURATION` sets another limit for anyone, and `--timeout 0` none; otherwise a person or a script waits until the crawl ends. A wait that reaches its limit exits 7 with code `wait_timeout`, prints the last status on stdout, and names the command that resumes it. So does a status this version of `string` doesn't know. The crawl keeps running either way, as it does when you interrupt the wait, and `string sitemap status JOB_ID --wait` picks it back up.
+
+`--events` prints the wait on stdout as it goes, one JSON object a line, for a program to follow. `job.started` comes when the wait begins, with the command that resumes it, and `job.progress` after each read of the crawl's status while it runs, about every 3 seconds. The last record is a `result`, the job as `--wait` prints it, or an `error`, the `--json` error object, whatever stops the wait, Ctrl-C included. Each record's `type` comes first:
+
+```
+{"type":"job.started","jobId":"JOB_ID","status":"running","at":"2026-12-02T19:10:01Z","resume":"string sitemap status JOB_ID --wait --events"}
+{"type":"job.progress","jobId":"JOB_ID","pagesProcessed":409,"pagesQueued":641,"elapsedSeconds":15}
+{"type":"result","jobId":"JOB_ID","status":"completed","pagesProcessed":1050,"next_commands":[…]}
+```
+
+stderr keeps its lines and the error, as without `--events`. A command refused before it sends anything, such as one without a key, prints no records. `--events` needs `--wait`, and takes neither `-o FILE` nor `--fields`.
 
 ## Site integrations
 
@@ -250,6 +262,14 @@ A command that goes well can end its JSON with `next_commands` too: a crawl's an
 | 130 | Interrupted |
 
 Each request to String has a time limit: 120 seconds, 300 for `integrations run`, and 90 for any request under a coding agent, which stays under the 2 minutes some agents allow a command. `--timeout DURATION` sets another, as `90s`, `5m` or a number of seconds, and `--timeout 0` sets none. With `--wait` or `--poll`, it limits the whole wait instead (see [sitemap crawls](#commands) and [keys](#keys)). A request that runs past its limit, or whose answer stops arriving for 60 seconds, exits 7 with code `timeout`, and the error suggests a longer `--timeout`.
+
+`fetch` and `search` send a request again, twice at most, when it got no answer or lost its connection midway, or String answered 502, 503 or 504, or 429 with a `Retry-After` of 10 seconds or less. The first retry waits about half a second and the second about 1.5 seconds, each up to a quarter longer or shorter at random, and never less than a `Retry-After`. An answer that asks for a longer wait is not retried, and neither is one that says `"retryable": false`, a time limit that ran out, a TLS failure or a sandbox that blocks the network. Each retry says so on stderr, unless `-q`, before the error if it comes:
+
+```
+retry 1 of 2 in 0.5s · HTTP 503 from request.usestring.ai
+```
+
+The retries stay within the request's time limit: none starts once its wait would reach the limit, and one that starts may take only what is left. `--retries N` sets how many, and `--retries 0` turns them off. Nothing else is sent again on its own: not `request`, which can change something at the far end, nor `sitemap` or `integrations run`.
 
 Ctrl-C prints what it leaves behind: a crawl or a sign-in that keeps going, with the command that picks it up, or a request that may already have been processed. Under `--json` that is the error envelope, with code `interrupted`. `string` then ends the way SIGINT ends a program, so the shell sees 130 and a script that runs `string` stops too. On Windows it exits 130.
 

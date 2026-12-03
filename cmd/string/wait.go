@@ -105,7 +105,9 @@ func (w *waiter) progress(redrawn, plain string) {
 	if w.rt.quiet {
 		return
 	}
-	if w.rt.exec.redraws() {
+	// Records that --events prints on the same terminal would break into a
+	// redrawn line, so it gets the plain lines.
+	if w.rt.exec.redraws() && w.rt.events == nil {
 		if redrawn != "" {
 			fmt.Fprintf(w.rt.stderr, "\r\x1b[K%s", redrawn)
 			w.redrawn = true

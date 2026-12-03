@@ -102,18 +102,27 @@ func nextLine(steps []nextCommand) string {
 // or data as it came when it is no object, has its own next_commands, or
 // steps is empty.
 func withNext(data []byte, steps []nextCommand) []byte {
+	if len(steps) == 0 {
+		return data
+	}
+	return withMember(data, "next_commands", steps)
+}
+
+// withMember is data, a JSON object, with key and value at its end, or data
+// as it came when it is no object or has key already.
+func withMember(data []byte, key string, value any) []byte {
 	object := bytes.TrimRight(data, " \t\r\n")
 	fields, ok := members(object)
-	if len(steps) == 0 || !ok || !json.Valid(object) || slices.ContainsFunc(fields, func(m member) bool { return m.key == "next_commands" }) {
+	if !ok || !json.Valid(object) || slices.ContainsFunc(fields, func(m member) bool { return m.key == key }) {
 		return data
 	}
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	if encoder.Encode(steps) != nil {
+	if encoder.Encode(value) != nil {
 		return data
 	}
-	start := []byte(`,"next_commands":`)
+	start := []byte(`,"` + key + `":`)
 	if len(fields) == 0 {
 		start = start[1:]
 	}

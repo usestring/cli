@@ -165,15 +165,27 @@ func shellWords(line string) []string {
 	return words
 }
 
+// said is what f says failed: its message, or the API's own with the HTTP
+// status, in place of the status and body.
+func (f *failure) said() string {
+	if f.summary != "" {
+		return fmt.Sprintf("%s (HTTP %d)", f.summary, f.status)
+	}
+	return f.message
+}
+
+// headline is the first line of what f says, without its full stop, as a
+// status line gives it.
+func (f *failure) headline() string {
+	first, _, _ := strings.Cut(f.said(), "\n")
+	return strings.TrimSuffix(first, ".")
+}
+
 // Error is the text form of f: error: and what failed, the details under it,
 // then next: and the step out, after a blank line. The API's own message
 // stands in for its status and body.
 func (f *failure) Error() string {
-	said := f.message
-	if f.summary != "" {
-		said = fmt.Sprintf("%s (HTTP %d)", f.summary, f.status)
-	}
-	lines := strings.Split(said, "\n")
+	lines := strings.Split(f.said(), "\n")
 	var text strings.Builder
 	text.WriteString("error: " + lines[0])
 	for _, line := range append(lines[1:], f.notes...) {
@@ -265,6 +277,14 @@ func report(w io.Writer, err error, asJSON bool) int {
 		fmt.Fprintln(w, f)
 		return f.exit
 	}
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	encoder.Encode(map[string]any{"error": f.envelope()})
+	return f.exit
+}
+
+// envelope is the object of the --json error envelope for f.
+func (f *failure) envelope() map[string]any {
 	message := f.message
 	if f.summary != "" {
 		message = f.summary
@@ -293,10 +313,7 @@ func report(w io.Writer, err error, asJSON bool) int {
 	if len(f.nextActions) > 0 {
 		envelope["next_actions"] = f.nextActions
 	}
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false)
-	encoder.Encode(map[string]any{"error": envelope})
-	return f.exit
+	return envelope
 }
 
 // refusal is the JSON body of an API error. Older API versions send only

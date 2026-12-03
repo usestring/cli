@@ -19,6 +19,8 @@ type interruption struct {
 	// clears says that a person watches stderr at a terminal, where the line
 	// that Ctrl-C echoed into, or a redrawn progress line, is cleared first.
 	clears bool
+	// events, when a crawl's wait prints its records, gets the last one.
+	events *eventStream
 }
 
 // note says what a Ctrl-C from now on leaves behind, until the func it
@@ -49,13 +51,26 @@ func (i *interruption) answer(json, clears bool) {
 	i.json, i.clears = json, clears
 }
 
+// streams says that a Ctrl-C from now on ends events, the records of a
+// crawl's wait, with its error.
+func (i *interruption) streams(events *eventStream) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.events = events
+}
+
 // report prints what a Ctrl-C leaves behind, and nothing when nothing keeps
-// running and nothing may have happened.
+// running and nothing may have happened. Records of a wait end with it all
+// the same.
 func (i *interruption) report(stderr io.Writer) {
 	i.mu.Lock()
-	what, next, json, clears := i.what, i.next, i.json, i.clears
+	what, next, json, clears, events := i.what, i.next, i.json, i.clears, i.events
 	i.mu.Unlock()
 	if what == "" {
+		events.failed(&failure{exit: exitInterrupted, code: "interrupted", message: "Interrupted."})
 		return
 	}
 	if clears {
@@ -66,6 +81,7 @@ func (i *interruption) report(stderr io.Writer) {
 		said.nextStep = "run `" + next + "`"
 	}
 	report(stderr, said, json)
+	events.failed(said)
 }
 
 // stopOnInterrupt ends string on Ctrl-C. The first says what keeps running or

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -74,6 +76,11 @@ type runtime struct {
 	// fields is --fields when it was given, which stands in for stdout and
 	// keeps only the fields it names of the JSON printed there.
 	fields *fieldFilter
+	// random gives a number from 0 up to 1, which spreads out the waits
+	// before retries: rand.Float64, unless a test gives its own.
+	random func() float64
+	// events writes a crawl's wait as records on stdout, for --events.
+	events *eventStream
 }
 
 func (rt runtime) binary() (string, error) {
@@ -96,6 +103,13 @@ func (rt runtime) clock() time.Time {
 		return time.Now()
 	}
 	return rt.now()
+}
+
+func (rt runtime) draw() float64 {
+	if rt.random == nil {
+		return rand.Float64()
+	}
+	return rt.random()
 }
 
 // openLink opens a link string has already printed in the browser, when
@@ -121,12 +135,25 @@ type operation struct {
 	flagged []string
 	// approve and wait carry a sitemap job on after this call: approve the
 	// quote, then wait for the crawl to end. job is the id when known.
+	// events is --events, which prints the wait as records on stdout.
 	approve bool
 	wait    bool
+	events  bool
 	job     string
+	// alreadyIn are the job's statuses in which this call would change
+	// nothing, as approving a crawl that runs does, and already says so. The
+	// job is read first, and in one of them the call is not sent and unchanged
+	// is set.
+	alreadyIn []string
+	already   string
+	unchanged bool
 	// changes is set for a call that does something beyond reading, which a
 	// Ctrl-C while it is sent may leave done.
 	changes bool
+	// retries is how many times at most the call is sent again when String
+	// is busy for now or no answer came: --retries, or 2, for fetch and
+	// search, and none for any other call.
+	retries int
 	// note goes to stderr before the call, as when https:// was added to a URL.
 	note string
 	// line is the command as it was given, global switches included, which a
@@ -678,7 +705,7 @@ var sitemapFields = map[string]kind{
 }
 
 func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset"}, fields: fetchFields})
+	parsed, err := parse(list, spec{options: []string{"output", "max-tokens", "offset", "retries"}, fields: fetchFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -705,7 +732,24 @@ func fetchCommand(list []string, stdin io.Reader) (*operation, error) {
 	}
 	body["url"], body["method"], body["format"] = target, "GET", format
 	op := &operation{method: "POST", path: "/fetch", body: body, binary: format == "raw", output: parsed.values["output"], flagged: flagged(parsed), note: note}
+	if err := retriesOf(op, parsed); err != nil {
+		return nil, err
+	}
 	return op, pagesOf(op, parsed)
+}
+
+// retriesOf reads --retries into op: how many times at most a fetch or a
+// search is sent again, 2 unless it says.
+func retriesOf(op *operation, parsed args) error {
+	op.retries = 2
+	if value, ok := parsed.value("retries"); ok {
+		n, err := boundedInteger(value, "--retries", 0, "nonnegative")
+		if err != nil {
+			return err
+		}
+		op.retries = int(n)
+	}
+	return nil
 }
 
 // pagesOf reads --max-tokens and --offset into op: a part of the page, the
@@ -808,7 +852,7 @@ var searchAliases = map[string]string{"count": "searchCount"}
 var searchRecords = map[string]string{"images": "images", "places": "places", "shopping": "products"}
 
 func searchCommand(list []string, stdin io.Reader) (*operation, error) {
-	parsed, err := parse(list, spec{options: []string{"output", "limit"}, fields: searchFields, aliases: searchAliases})
+	parsed, err := parse(list, spec{options: []string{"output", "limit", "retries"}, fields: searchFields, aliases: searchAliases})
 	if err != nil || parsed.help {
 		return nil, err
 	}
@@ -822,6 +866,9 @@ func searchCommand(list []string, stdin io.Reader) (*operation, error) {
 	body["query"] = parsed.positionals[0]
 	op := &operation{method: "POST", path: "/search", body: body, output: parsed.values["output"], flagged: flagged(parsed),
 		records: cmp.Or(searchRecords[jsString(field(body, "searchType"))], "results")}
+	if err := retriesOf(op, parsed); err != nil {
+		return nil, err
+	}
 	// --limit cuts the results here, after the API answers: it sends nothing,
 	// so it works without a key and costs nothing.
 	if limit, ok := parsed.value("limit"); ok {
@@ -842,16 +889,26 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 		return nil, nil
 	}
 	action := list[0]
-	parsed, err := parse(list[1:], spec{options: []string{"limit", "offset", "output"}, switches: []string{"approve", "wait", "all"}, fields: sitemapFields})
+	parsed, err := parse(list[1:], spec{options: []string{"limit", "offset", "output"}, switches: []string{"approve", "wait", "all", "events"}, fields: sitemapFields})
 	if err != nil || parsed.help {
 		return nil, err
 	}
 	limit, hasLimit := parsed.value("limit")
 	offset, hasOffset := parsed.value("offset")
-	approve, wait, all := parsed.switches["approve"], parsed.switches["wait"], parsed.switches["all"]
+	approve, wait, all, events := parsed.switches["approve"], parsed.switches["wait"], parsed.switches["all"], parsed.switches["events"]
 	errPaging := errors.New("--limit and --offset apply to list or results")
 	if all && action != "results" && action != "list" {
 		return nil, errors.New("--all applies to sitemap results or list")
+	}
+	if events {
+		switch output := parsed.values["output"]; {
+		case action != "submit" && action != "approve" && action != "status":
+			return nil, errors.New("--events applies to sitemap submit, approve or status, with --wait")
+		case !wait:
+			return nil, errors.New("--events prints a wait as it goes, so it needs --wait")
+		case output != "" && output != "-":
+			return nil, errors.New("--events prints its records on stdout, and -o saves to a file; use one or the other")
+		}
 	}
 	if action != "submit" {
 		if fields := flagged(parsed); len(fields) > 0 {
@@ -884,7 +941,7 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 			return nil, err
 		}
 		body["url"] = target
-		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, changes: true, note: note}, nil
+		return &operation{method: "POST", path: "/sitemap", body: body, output: output, approve: approve, wait: wait, events: events, changes: true, note: note}, nil
 	}
 	if _, ok := parsed.value("input"); ok {
 		return nil, errors.New("--input applies only to sitemap submit")
@@ -906,11 +963,18 @@ func sitemapCommand(list []string, stdin io.Reader) (*operation, error) {
 			return nil, errPaging
 		}
 		methods := map[string]string{"approve": "POST", "status": "GET", "cancel": "DELETE"}
-		path := "/sitemap" + id
-		if action == "approve" {
-			path += "/approve"
+		op := &operation{method: methods[action], path: "/sitemap" + id, output: output, wait: wait, events: events, job: parsed.positionals[0], changes: action != "status"}
+		switch action {
+		case "approve":
+			// A crawl that runs or has ended after it ran was approved before.
+			op.path += "/approve"
+			op.alreadyIn = []string{"running", "completed", "token_cap_exceeded"}
+			op.already = "was already approved, so approving it again changes nothing and adds no charge"
+		case "cancel":
+			op.alreadyIn = []string{"canceled"}
+			op.already = "was already canceled, so canceling it again changes nothing"
 		}
-		return &operation{method: methods[action], path: path, output: output, wait: wait, job: parsed.positionals[0], changes: action != "status"}, nil
+		return op, nil
 	case "results", "list":
 		if all && hasLimit {
 			return nil, errors.New("--all reads every page, and --limit one page of N; use one or the other")
@@ -1144,7 +1208,7 @@ func asksHelp(list []string) bool {
 	return len(list) == 0 || slices.Contains([]string{"", "--help", "help"}, list[0]) || slices.Contains(beforeDashes(list), "--help")
 }
 
-func execute(list []string, rt runtime) error {
+func execute(list []string, rt runtime) (err error) {
 	list = helpAnywhere(list)
 	// --help before a command asks for that command's help.
 	if len(list) > 1 && list[0] == "--help" && !strings.HasPrefix(list[1], "-") {
@@ -1228,6 +1292,9 @@ func execute(list []string, rt runtime) error {
 	}
 	op.command, op.line = list[0], withSwitches(list, rt.switches)
 	if rt.fields != nil {
+		if op.events {
+			return usage(errors.New("--events prints whole records, and --fields only some fields of one; use one or the other"))
+		}
 		if err := rt.fields.allowsOp(op); err != nil {
 			return err
 		}
@@ -1260,6 +1327,14 @@ func execute(list []string, rt runtime) error {
 	if op.all {
 		return caller.everyPage(op)
 	}
+	// Once a crawl's wait is under way, its records end with its result or,
+	// whatever stops it, its error. A command refused before it sends
+	// anything prints none.
+	if op.events {
+		caller.rt.events = newEventStream(rt)
+		rt.interrupt.streams(caller.rt.events)
+		defer func() { caller.rt.events.failed(err) }()
+	}
 	started := rt.clock()
 	// The parts of a page after the first come from the local copy the first
 	// part saved, so reading a long page in parts spends one fetch.
@@ -1267,7 +1342,12 @@ func execute(list []string, rt runtime) error {
 	if op.maxTokens > 0 && op.offset > 0 {
 		data, op.fromCopy = readCopy(rt, op.body)
 	}
-	if !op.fromCopy {
+	if len(op.alreadyIn) > 0 {
+		if data, err = caller.alreadyDone(op); err != nil {
+			return err
+		}
+	}
+	if !op.fromCopy && !op.unchanged {
 		if data, err = caller.call(op); err != nil {
 			return err
 		}
@@ -1285,11 +1365,20 @@ func execute(list []string, rt runtime) error {
 	// A wait that failed has its own steps, in its error.
 	var next []nextCommand
 	if op.command == "sitemap" && ended == nil {
+		if op.unchanged {
+			data = withMember(data, "unchanged", true)
+		}
 		next = sitemapNext(op, data, rt.switches)
 		data = withNext(data, next)
 	}
-	if err := caller.emit(op, data); err != nil {
-		return err
+	switch {
+	case caller.rt.events == nil:
+		if err := caller.emit(op, data); err != nil {
+			return err
+		}
+	case ended == nil:
+		// The job is the last record, as a failed wait's error is.
+		caller.rt.events.result(data)
 	}
 	if len(next) > 0 && !rt.quiet {
 		fmt.Fprint(rt.stderr, nextLine(next))
@@ -1304,9 +1393,11 @@ type apiClient struct {
 }
 
 // call sends one API request and returns the response body, or the API's
-// refusal as a failure.
+// refusal as a failure. A fetch or a search is sent again, op.retries times
+// at most, while retryWait says that can help and the request's time limit
+// leaves time for it.
 func (c apiClient) call(op *operation) ([]byte, error) {
-	var payload io.Reader
+	var body []byte
 	if op.body != nil {
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)
@@ -1314,25 +1405,78 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 		if err := encoder.Encode(op.body); err != nil {
 			return nil, err
 		}
-		payload = bytes.NewReader(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")))
+		body = bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
 	}
-	request, err := http.NewRequest(op.method, c.base+op.path, payload)
+	if op.changes {
+		defer c.rt.interrupt.note("the request may already have been processed", "")()
+	}
+	// The retries share the request's limit: each may take only what is left
+	// of it once its wait is over.
+	started, limit, left := c.rt.clock(), c.rt.limit(), time.Duration(0)
+	var header http.Header
+	var data []byte
+	for tries := 0; ; tries++ {
+		var err error
+		if header, data, err = c.attempt(op, body, left); err == nil {
+			break
+		}
+		if tries == op.retries {
+			return nil, err
+		}
+		wait, again := c.retryWait(err, tries)
+		if !again {
+			return nil, err
+		}
+		if limit > 0 {
+			if left = limit - c.rt.clock().Sub(started) - wait; left <= 0 {
+				return nil, err
+			}
+		}
+		if !c.rt.quiet {
+			fmt.Fprintf(c.rt.stderr, "retry %d of %d in %s · %s\n", tries+1, op.retries, briefWait(wait), asFailure(err).headline())
+		}
+		c.rt.pause(wait)
+	}
+	op.siteStatus, op.contentType = header.Get("X-Status-Code"), header.Get("Content-Type")
+	if op.command == "fetch" && announcing(c.rt.env) && !c.rt.quiet {
+		if warning := siteStatusWarning(op.siteStatus, jsString(op.body["url"])); warning != "" {
+			fmt.Fprint(c.rt.stderr, warning)
+		}
+	}
+	if notes := keylessNotes(header); len(notes) > 0 {
+		fmt.Fprintf(c.rt.stderr, "%s\nRan without a key. For more, %s.\n", strings.Join(notes, "\n"), needsKey)
+	}
+	return data, nil
+}
+
+// attempt sends op's request with body once and reads the answer: within
+// left when it is above 0, or else within the request's own limit.
+func (c apiClient) attempt(op *operation, body []byte, left time.Duration) (http.Header, []byte, error) {
+	ctx := context.Background()
+	if left > 0 {
+		// limited reads errTookTooLong as the request's limit, which it names.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, left, errTookTooLong)
+		defer cancel()
+	}
+	var payload io.Reader
+	if body != nil {
+		payload = bytes.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, op.method, c.base+op.path, payload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Any Authorization header, even an empty one, would take the key path.
 	if c.key != "" {
 		request.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	if op.body != nil {
+	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
-	}
-	if op.changes {
-		defer c.rt.interrupt.note("the request may already have been processed", "")()
 	}
 	response, err := c.rt.send(request)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
@@ -1340,21 +1484,18 @@ func (c apiClient) call(op *operation) ([]byte, error) {
 		recordKeyless(c.rt, response.Header)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, httpFailure(response, data, c.key == "")
+		return nil, nil, httpFailure(response, data, c.key == "")
 	}
 	if err != nil {
-		return nil, err
-	}
-	op.siteStatus, op.contentType = response.Header.Get("X-Status-Code"), response.Header.Get("Content-Type")
-	if op.command == "fetch" && announcing(c.rt.env) && !c.rt.quiet {
-		if warning := siteStatusWarning(op.siteStatus, jsString(op.body["url"])); warning != "" {
-			fmt.Fprint(c.rt.stderr, warning)
+		// A time limit's failure says so itself. Anything else cut the
+		// answer off before its end.
+		var f *failure
+		if !errors.As(err, &f) {
+			err = &failure{exit: exitFailure, code: "failed", message: "string lost the connection to " + request.URL.Host + " before the whole answer came."}
 		}
+		return nil, nil, err
 	}
-	if notes := keylessNotes(response.Header); len(notes) > 0 {
-		fmt.Fprintf(c.rt.stderr, "%s\nRan without a key. For more, %s.\n", strings.Join(notes, "\n"), needsKey)
-	}
-	return data, nil
+	return response.Header, data, nil
 }
 
 // emit writes a response to stdout, or to the --output file.
@@ -1447,6 +1588,35 @@ func checkOutput(path string) error {
 	return nil
 }
 
+// alreadyDone reads the job that op changes, and when it is already as op
+// would leave it, says so and returns it: op is then not sent, so approving a
+// crawl twice, or canceling it twice, succeeds and changes nothing. It returns
+// nil when op has work to do.
+func (c apiClient) alreadyDone(op *operation) ([]byte, error) {
+	now, err := c.call(&operation{method: "GET", path: "/sitemap/" + encodeURIComponent(op.job)})
+	if err != nil {
+		// The API won't read a job whose approval didn't complete: it answers
+		// 409 and asks for the approval again. Any answer leaves the call to
+		// op, as before the read. No answer at all ends the command here, so
+		// that it doesn't wait out a second request's limit.
+		if asFailure(err).status != 0 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var job struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(now, &job) != nil || !slices.Contains(op.alreadyIn, job.Status) {
+		return nil, nil
+	}
+	op.unchanged = true
+	if !c.rt.json && !c.rt.quiet {
+		fmt.Fprintf(c.rt.stderr, "The crawl %s %s.\n", op.job, op.already)
+	}
+	return now, nil
+}
+
 const crawlPoll = 3 * time.Second
 
 // followCrawl carries a sitemap job on from the first response: it approves
@@ -1480,8 +1650,13 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 		return data, nil
 	}
 	// The job and the command that resumes the wait come first, so an agent
-	// or a person stopped partway can pick the crawl up again.
-	resume := c.rt.suggested("sitemap", "status", job, "--wait")
+	// or a person stopped partway can pick the crawl up again. A wait that
+	// prints its records goes on printing them when resumed.
+	wait := []string{"--wait"}
+	if op.events {
+		wait = append(wait, "--events")
+	}
+	resume := c.rt.suggested(append([]string{"sitemap", "status", job}, wait...)...)
 	first := "job " + job
 	var now struct {
 		Status string `json:"status"`
@@ -1495,6 +1670,7 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 	if !c.rt.quiet {
 		fmt.Fprintf(c.rt.stderr, "%s · resume: %s\n", first, resume)
 	}
+	c.rt.events.started(job, now.Status, c.rt.clock(), resume)
 	defer c.rt.interrupt.note("the crawl "+job+" keeps running", resume)()
 
 	w := newWaiter(c.rt, started)
@@ -1529,7 +1705,7 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 		case "canceled":
 			return status, &failure{exit: exitFailure, code: "crawl_canceled", message: "The crawl was canceled."}
 		case "awaiting_approval":
-			approve := approveStep(job, string(quote.Cost), c.rt.switches)
+			approve := approveStep(job, string(quote.Cost), slices.Concat(wait[1:], c.rt.switches))
 			return status, &failure{exit: exitUsage, code: "awaiting_approval", message: "The crawl is waiting for approval.", nextStep: "run `" + approve.Command + "`", next: []nextCommand{approve}}
 		case "running":
 		default:
@@ -1542,6 +1718,7 @@ func (c apiClient) followCrawl(op *operation, data []byte, started time.Time) ([
 		}
 		w.progress(fmt.Sprintf("Crawling: %d pages done, %d queued", state.Processed, state.Pending),
 			fmt.Sprintf("running · %s done, %s queued", count(state.Processed, "page"), thousands(state.Pending)))
+		c.rt.events.progress(job, state.Processed, state.Pending, c.rt.clock().Sub(started))
 		w.pause(crawlPoll)
 	}
 }
