@@ -131,6 +131,25 @@ func TestVerifyAcceptsOnlyAManifestSignedByATrustedKey(t *testing.T) {
 	}
 }
 
+// A refusal says why: the file held no signature, or how many it held when
+// none of them is by a trusted key.
+func TestVerifySaysWhyItRefuses(t *testing.T) {
+	manifest := []byte(goodManifest)
+	_, public := newKey(t)
+	firstSeed, _ := newKey(t)
+	secondSeed, _ := newKey(t)
+	first, _ := Sign(manifest, firstSeed)
+	second, _ := Sign(manifest, secondSeed)
+	for signatures, want := range map[string]string{
+		"\n \n":                      "manifest.json.sig holds no signature",
+		first + "\n" + second + "\n": "none of the 2 signatures in manifest.json.sig is by a key this build trusts",
+	} {
+		if err := Verify(manifest, []byte(signatures), []ed25519.PublicKey{public}); err == nil || err.Error() != want {
+			t.Errorf("%q: %v, want %q", signatures, err, want)
+		}
+	}
+}
+
 func TestParseKeysRefusesAMalformedKey(t *testing.T) {
 	_, public := newKey(t)
 	encoded := base64.StdEncoding.EncodeToString(public)
