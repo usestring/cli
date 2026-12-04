@@ -95,6 +95,12 @@ An agent working with nobody present can register for a trial key instead, where
 string balance | jq .remaining
 ```
 
+`string usage` prints the organization's usage over a window as JSON, exactly as [`GET /usage`](https://docs.usestring.ai/api-reference/usage) returns it: fetches and searches with their successes, failures and spend, browser sessions and their spend, in total and for every day or hour, plus the top domains and how their requests were billed. `--start` is required; `--end` defaults to now, `--granularity` is `day` or `hour`, and `--domain` keeps one domain's requests. It needs a key with the `usage` scope, which every key has unless it was created with scopes that leave it out:
+
+```bash
+string usage --start 2026-11-01 --end 2026-12-01 | jq .total.spend
+```
+
 ### Build from source
 
 ```bash
