@@ -26,6 +26,13 @@ func userAgent(c execCtx) string {
 // events of its own. Under DO_NOT_TRACK only the version is sent. Each request
 // has a time limit, which limited enforces.
 func (rt runtime) send(request *http.Request) (*http.Response, error) {
+	rt.attribute(request)
+	return rt.limited(request)
+}
+
+// attribute sets the headers that say string sent request and who ran it,
+// which --dry-run shows as send would send them.
+func (rt runtime) attribute(request *http.Request) {
 	request.Header.Set("User-Agent", userAgent(rt.exec))
 	if !rt.exec.doNotTrack {
 		request.Header.Set("X-String-CLI-Mode", rt.exec.mode())
@@ -36,5 +43,4 @@ func (rt runtime) send(request *http.Request) (*http.Response, error) {
 			request.Header.Set("X-String-Agent-Raw", rt.exec.agentRaw)
 		}
 	}
-	return rt.limited(request)
 }
