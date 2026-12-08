@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,9 @@ import (
 	"github.com/usestring/cli/skills"
 )
 
-// String's hosted MCP server. Claude Code and Codex sign in to it with
-// String, so init can add it to them without putting a key in their settings.
+// String's hosted MCP server. Claude Code, Codex and Gemini CLI sign in to it
+// with String, so init can add it to them without putting a key in their
+// settings.
 // ?login is what asks for that sign-in: with no credential, the bare address
 // serves keyless fetch and search and never asks.
 const (
@@ -34,7 +36,7 @@ const (
 	mcpDocs   = "https://docs.usestring.ai/mcp/remote"
 	// mcpNameTaken is init's line for an agent whose server named mcpName is
 	// not at String's host, as when String's self-hosted server was set up
-	// under the name its docs give. Neither agent keeps two servers under one
+	// under the name its docs give. No agent keeps two servers under one
 	// name, and init never replaces an entry.
 	mcpNameTaken = "%s already has an MCP server named " + mcpName + ", so String's hosted server was not added."
 )
@@ -159,14 +161,18 @@ func targets(names string, home string, env func(string) (string, bool)) ([]agen
 }
 
 func initCommand(list []string, rt runtime) error {
-	parsed, err := parse(list, spec{options: []string{"agent", "device-name"}, switches: []string{"no-mcp", "no-login", "browser"}})
+	parsed, err := parse(list, spec{options: []string{"agent", "device-name"}, switches: []string{"no-mcp", "no-login", "browser", "dry-run", "agents-md"}})
 	if err != nil {
 		return usage(err)
 	}
 	if parsed.help {
 		return write(rt.stdout, []byte(helpFor("init")))
 	}
-	if err := expectPositionals(parsed.positionals, 0, "string init [--agent NAME[,NAME...]] [--no-mcp] [--no-login] [--browser] [--device-name NAME]"); err != nil {
+	// The one argument init takes is where --agents-md writes.
+	project := ""
+	if parsed.switches["agents-md"] && len(parsed.positionals) == 1 && parsed.positionals[0] != "" {
+		project = parsed.positionals[0]
+	} else if err := expectPositionals(parsed.positionals, 0, "string init [--agent NAME[,NAME...]] [--no-mcp] [--no-login] [--browser] [--device-name NAME] [--dry-run] [--agents-md [PATH]]"); err != nil {
 		return usage(err)
 	}
 	if _, ok := parsed.value("input"); ok {
@@ -188,6 +194,11 @@ func initCommand(list []string, rt runtime) error {
 	if err != nil {
 		return usage(err)
 	}
+	r := &initRun{rt: rt, dry: parsed.switches["dry-run"]}
+	r.result = initResult{OK: true, DryRun: r.dry, Agents: []initAgent{}, NextCommands: []nextCommand{}}
+	if r.dry {
+		r.report.WriteString("A dry run: string init changed nothing.\n")
+	}
 	// Without --agent, an agent found here that reads ~/.agents/skills takes
 	// the skill from there.
 	var sharing []string
@@ -196,49 +207,88 @@ func initCommand(list []string, rt runtime) error {
 			sharing = append(sharing, a.label)
 		}
 	}
-	var report strings.Builder
+	shared := filepath.Join(skillsDir(sharedAgent, home, rt.env), skillName, "SKILL.md")
 	for _, a := range chosen {
+		entry := r.agent(a.name, found(a, home, rt.env))
 		if slices.Contains(sharing, a.label) {
+			entry.Skill = initSkill{Path: shared, Status: "shared"}
 			continue
 		}
 		dir := skillsDir(a, home, rt.env)
-		if err := installSkills(dir); err != nil {
-			return err
+		where := filepath.Join(dir, skillName)
+		entry.Skill = initSkill{Path: filepath.Join(where, "SKILL.md"), Status: skillState(dir)}
+		if entry.Skill.Status == "unchanged" {
+			fmt.Fprintf(&r.report, "The string-cli skill for %s in %s is up to date.\n", a.label, where)
+		} else {
+			if !r.dry {
+				if err := installSkills(dir); err != nil {
+					return err
+				}
+			}
+			r.say("Installed the string-cli skill for "+a.label+" in "+where, "Would install the string-cli skill for "+a.label+" in "+where)
 		}
-		fmt.Fprintf(&report, "Installed the string-cli skill for %s in %s\n", a.label, filepath.Join(dir, skillName))
 		if a.name == sharedAgent.name && len(sharing) > 0 {
 			verb := "reads"
 			if len(sharing) > 1 {
 				verb = "read"
 			}
-			fmt.Fprintf(&report, "%s %s it there too.\n", joinAnd(sharing), verb)
+			fmt.Fprintf(&r.report, "%s %s it there too.\n", joinAnd(sharing), verb)
 		}
 	}
 	if names == "" {
-		removeGeminiCopy(&report, home, rt.env)
+		r.removeGeminiCopy(home)
 	}
 	if !parsed.switches["no-mcp"] {
-		addMCP(&report, chosen, home, rt)
+		r.addMCP(chosen, home)
+	}
+	if parsed.switches["agents-md"] {
+		r.agentsMd(project)
 	}
 	if _, err := rt.lookPath("string"); err != nil {
-		report.WriteString("\nAgents run the skill's commands as `string`, which is not on your PATH. " + pathHint(rt) + "\n")
+		hint := "Agents run the skill's commands as `string`, which is not on your PATH. " + pathHint(rt)
+		r.report.WriteString("\n" + hint + "\n")
+		r.result.Notes = append(r.result.Notes, hint)
 	}
+	return r.auth(parsed, deviceName)
+}
+
+// auth ends the run with the key init leaves. With no key set, a person at a
+// terminal signs in and init waits for it; anyone else gets a trial key where
+// String offers one, or else the sign-in's link and code, and so does --json,
+// which keeps stdout to one object. A dry run says which it would do.
+func (r *initRun) auth(parsed args, deviceName string) error {
+	rt := r.rt
 	key, keyErr := apiKey(rt.env)
 	if keyErr == nil && key != "" {
-		return write(rt.stdout, []byte(report.String()))
+		r.result.Auth.Status = "key"
+		if !r.dry {
+			r.next(stepRead, []string{"fetch", "https://example.com"}, "checks that string and its key work")
+		}
+		return r.finish()
 	}
 	// Nobody approves a sign-in in CI. A person who pipes install.sh into sh
 	// reads stderr at a terminal, and starts keyless.
-	handBack := !rt.exec.ci && (rt.exec.agent != "" || rt.exec.noInput || !rt.exec.stderrTTY)
-	if oauthClientID != "" && !parsed.switches["no-login"] && (rt.exec.interactive() || handBack) {
+	handBack := !rt.exec.ci && (rt.exec.agent != "" || rt.exec.noInput || !rt.exec.stderrTTY || rt.json)
+	interactive := rt.exec.interactive() && !rt.json
+	if oauthClientID != "" && !parsed.switches["no-login"] && (interactive || handBack) {
 		browser := parsed.switches["browser"]
+		if r.dry {
+			plan := "Would then register a trial key where String offers one, or else start a sign-in and give its link and code."
+			if interactive {
+				plan = "Would then sign you in, and wait for it."
+			}
+			r.result.Auth.Status = "keyless"
+			r.result.Notes = append(r.result.Notes, plan)
+			fmt.Fprintf(&r.report, "\n%s\n", plan)
+			return r.finish()
+		}
 		var err error
-		if rt.exec.interactive() {
-			report.WriteString("\nSigning in. string fetch and string search already work without a key, within a daily allowance, so you can press Ctrl-C to skip this and run string login later.\n")
-			if err := write(rt.stdout, []byte(report.String())); err != nil {
+		if interactive {
+			r.report.WriteString("\nSigning in. string fetch and string search already work without a key, within a daily allowance, so you can press Ctrl-C to skip this and run string login later.\n")
+			if err := write(rt.stdout, []byte(r.report.String())); err != nil {
 				return err
 			}
-			report.Reset()
+			r.report.Reset()
 			err = signIn(rt, browser, "", deviceName)
 		} else {
 			// Nobody here approves a sign-in, so init first registers a trial
@@ -251,26 +301,38 @@ func initCommand(list []string, rt runtime) error {
 			if path, ok := credentialsPath(rt.env); ok && keyErr == nil && deviceName == "" {
 				trial, err := registerTrial(rt, path)
 				if err == nil {
-					fmt.Fprintf(&report, "\n%s", trial.text(path))
-					return write(rt.stdout, []byte(report.String()))
+					fmt.Fprintf(&r.report, "\n%s", trial.text(path))
+					r.result.Auth = initAuth{Status: "trial", Trial: trial.asJSON(path)}
+					r.next(stepRead, []string{"fetch", "https://example.com"}, "checks the trial key")
+					return r.finish()
 				}
 				if refused := asFailure(err); refused.code != "trial_unavailable" {
 					why, _, _ := strings.Cut(refused.message, "\n")
-					fmt.Fprintf(&report, "\nNo trial key: %s.\n", strings.TrimSuffix(why, "."))
+					note := fmt.Sprintf("No trial key: %s.", strings.TrimSuffix(why, "."))
+					fmt.Fprintf(&r.report, "\n%s\n", note)
+					r.result.Notes = append(r.result.Notes, note)
 				}
 			}
 			// Nobody approves while init waits under an agent or with
 			// --no-input, so init hands back the link and code, as string
-			// login does there, and string login --poll saves the key. init
-			// prints text only.
+			// login does there, and string login --poll saves the key. With
+			// --json, they come as string login --json gives them.
 			var started bytes.Buffer
 			text := rt
-			text.json, text.stdout = false, &started
+			text.stdout = &started
 			if _, err = startSignIn(text, browser, false, "", deviceName); err == nil {
-				fmt.Fprintf(&report, "\nSigning in. string fetch and string search already work without a key, within a daily allowance. For more:\n%s", started.Bytes())
-				return write(rt.stdout, []byte(report.String()))
+				if rt.json {
+					r.result.Auth = initAuth{Status: "signin", SignIn: bytes.TrimSpace(started.Bytes())}
+					var steps struct {
+						NextCommands []nextCommand `json:"next_commands"`
+					}
+					_ = json.Unmarshal(started.Bytes(), &steps)
+					r.result.NextCommands = append(r.result.NextCommands, steps.NextCommands...)
+				}
+				fmt.Fprintf(&r.report, "\nSigning in. string fetch and string search already work without a key, within a daily allowance. For more:\n%s", started.Bytes())
+				return r.finish()
 			}
-			report.WriteString("\n")
+			r.report.WriteString("\n")
 		}
 		if err == nil {
 			return nil
@@ -288,10 +350,41 @@ func initCommand(list []string, rt runtime) error {
 		case "login_denied":
 			why = "it was denied"
 		}
-		fmt.Fprintf(&report, "Sign-in did not finish: %s. Run string login to sign in later.\n", strings.TrimSuffix(why, "."))
+		why = strings.TrimSuffix(why, ".")
+		r.result.Auth = initAuth{Status: "signin_failed", Reason: why}
+		fmt.Fprintf(&r.report, "Sign-in did not finish: %s. Run string login to sign in later.\n", why)
 	}
-	report.WriteString("\nstring fetch and string search work now, without a key, within a daily allowance. For more, run string login, or set STRING_API_KEY to an API key from https://portal.usestring.ai/api-keys.\n")
-	return write(rt.stdout, []byte(report.String()))
+	r.report.WriteString("\nstring fetch and string search work now, without a key, within a daily allowance. For more, run string login, or set STRING_API_KEY to an API key from https://portal.usestring.ai/api-keys.\n")
+	if r.result.Auth.Status == "" {
+		r.result.Auth.Status = "keyless"
+	}
+	if !r.dry {
+		r.next(stepRead, []string{"fetch", "https://example.com"}, "works now, keyless")
+		r.next(stepLogin, []string{"login", "--json"}, "signs in for request, sitemap and higher limits")
+	}
+	return r.finish()
+}
+
+// next adds a step for the agent to take after init.
+func (r *initRun) next(kind string, args []string, why string) {
+	r.result.NextCommands = append(r.result.NextCommands, nextStep(kind, args, why))
+}
+
+// found reports whether agent a is on this machine: its config directory is
+// there, which for Codex is ~/.codex or CODEX_HOME.
+func found(a agent, home string, env func(string) (string, bool)) bool {
+	if a.name == sharedAgent.name {
+		return isDir(codexDir(home, env))
+	}
+	return isDir(a.config(home, env))
+}
+
+// codexDir is Codex's config directory.
+func codexDir(home string, env func(string) (string, bool)) string {
+	if value, ok := env("CODEX_HOME"); ok && value != "" {
+		return value
+	}
+	return filepath.Join(home, ".codex")
 }
 
 // inCI reports a CI job, where nobody is there to approve a sign-in that init
@@ -330,9 +423,9 @@ func joinAnd(words []string) string {
 // and warns of a skill conflict at every start while both copies are there.
 // Only a copy as string init writes it goes. Anything else there stays, and
 // init says why.
-func removeGeminiCopy(report *strings.Builder, home string, env func(string) (string, bool)) {
+func (r *initRun) removeGeminiCopy(home string) {
 	gemini := agents[slices.IndexFunc(agents, func(a agent) bool { return a.name == "gemini-cli" })]
-	dir := filepath.Join(skillsDir(gemini, home, env), skillName)
+	dir := filepath.Join(skillsDir(gemini, home, r.rt.env), skillName)
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return
@@ -341,15 +434,22 @@ func removeGeminiCopy(report *strings.Builder, home string, env func(string) (st
 		// No skill, so nothing for Gemini CLI to warn about.
 		return
 	}
+	entry := r.agent(gemini.name, true)
 	if !initWrote(dir, info) {
-		fmt.Fprintf(report, "Left %s as it is: it isn't a plain copy from string init, so it may be yours. Gemini CLI warns of a skill conflict while it and ~/.agents/skills/%s are both there.\n", dir, skillName)
+		entry.Skill.Note = fmt.Sprintf("Left %s as it is: it isn't a plain copy from string init, so it may be yours. Gemini CLI warns of a skill conflict while it and ~/.agents/skills/%s are both there.", dir, skillName)
+		r.report.WriteString(entry.Skill.Note + "\n")
 		return
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		fmt.Fprintf(report, "Could not remove the older copy in %s, which makes Gemini CLI warn of a skill conflict: %v\n", dir, err)
-		return
+	if !r.dry {
+		if err := os.RemoveAll(dir); err != nil {
+			entry.Skill.Note = fmt.Sprintf("Could not remove the older copy in %s, which makes Gemini CLI warn of a skill conflict: %v", dir, err)
+			r.report.WriteString(entry.Skill.Note + "\n")
+			return
+		}
 	}
-	fmt.Fprintf(report, "Removed the older copy in %s, since Gemini CLI reads ~/.agents/skills and warns of a skill conflict when it finds two. For a Gemini CLI too old to read ~/.agents/skills, string init --agent gemini-cli puts it back.\n", dir)
+	entry.Skill.RemovedDuplicate = dir
+	why := fmt.Sprintf(" the older copy in %s, since Gemini CLI reads ~/.agents/skills and warns of a skill conflict when it finds two.", dir)
+	r.say("Removed"+why+" For a Gemini CLI too old to read ~/.agents/skills, string init --agent gemini-cli puts it back.", "Would remove"+why)
 }
 
 // initWrote reports whether dir, which info describes without following a
@@ -379,6 +479,88 @@ func initWrote(dir string, info fs.FileInfo) bool {
 	return ok && closed && slices.Contains(strings.Split(front, "\n"), "name: "+skillName)
 }
 
+// agentsMdHeading starts the section that --agents-md adds. A file that has
+// the heading keeps the section it has.
+const agentsMdHeading = "## Web pages and search"
+
+// agentsMdSection is the two lines that --agents-md adds to a project's
+// AGENTS.md, which tell its agents when to use string.
+const agentsMdSection = agentsMdHeading + "\nWhen curl or WebFetch returns a blocked, empty or JavaScript-only page, use `string fetch URL` (or `string search \"…\"`); `string help --all` lists the rest.\n"
+
+// agentsMd adds the section to the project file that named picks: a file, the
+// AGENTS.md in a directory, or with nothing named the AGENTS.md here. Where
+// there is no AGENTS.md but a CLAUDE.md, it goes there.
+func (r *initRun) agentsMd(named string) {
+	path := named
+	if named == "" || isDir(named) || strings.HasSuffix(named, "/") || strings.HasSuffix(named, string(filepath.Separator)) {
+		dir := cmp.Or(named, ".")
+		path = filepath.Join(dir, "AGENTS.md")
+		if _, err := os.Stat(path); err != nil && fileExists(filepath.Join(dir, "CLAUDE.md")) {
+			path = filepath.Join(dir, "CLAUDE.md")
+		}
+	}
+	if full, err := filepath.Abs(path); err == nil {
+		path = full
+	}
+	entry := &initAgentsMd{Path: path}
+	r.result.AgentsMd = entry
+	data, err := os.ReadFile(path)
+	created := errors.Is(err, fs.ErrNotExist)
+	if err == nil && slices.ContainsFunc(strings.Split(string(data), "\n"), func(line string) bool { return strings.TrimSpace(line) == agentsMdHeading }) {
+		entry.Status = "unchanged"
+		fmt.Fprintf(&r.report, "\n%s already has a section on web pages and search.\n", path)
+		return
+	}
+	section := agentsMdSection
+	if len(data) > 0 {
+		// A blank line before the heading, as Markdown wants.
+		section = "\n" + section
+		if !bytes.HasSuffix(data, []byte("\n")) {
+			section = "\n" + section
+		}
+	}
+	if err == nil || created {
+		if !r.dry {
+			err = appendTo(path, section)
+		} else if created {
+			// The file the run would create needs its directory.
+			_, err = os.Stat(filepath.Dir(path))
+		}
+	}
+	if err != nil {
+		entry.Status, entry.Reason = "failed", err.Error()
+		fmt.Fprintf(&r.report, "\nCould not add two lines on when to use string to %s: %v\n", path, err)
+		return
+	}
+	r.report.WriteString("\n")
+	if created {
+		entry.Status = "created"
+		r.say("Created "+path+" with two lines that tell agents when to use string.", "Would create "+path+" with two lines that tell agents when to use string.")
+		return
+	}
+	entry.Status = "added"
+	r.say("Added two lines to "+path+" that tell agents when to use string.", "Would add two lines to "+path+" that tell agents when to use string.")
+}
+
+// appendTo adds text to the end of the file at path, creating it if need be.
+func appendTo(path, text string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(text)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// fileExists reports whether there is a file, or a link to one, at path.
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 // installSkills copies every embedded skill into dir, replacing an older copy.
 func installSkills(dir string) error {
 	return fs.WalkDir(skills.FS, ".", func(path string, entry fs.DirEntry, err error) error {
@@ -397,59 +579,137 @@ func installSkills(dir string) error {
 	})
 }
 
-// addMCP adds String's MCP server to Claude Code and Codex when they are among
-// the chosen agents and lack it. The other agents get the setup page instead:
-// most connect with an API key, which init never copies into another
-// program's settings, and OpenCode signs in only from version 2.
-func addMCP(report *strings.Builder, chosen []agent, home string, rt runtime) {
+// addMCP adds String's MCP server to Claude Code, Codex and Gemini CLI when
+// they are among the chosen agents and lack it. The other agents get the
+// setup page instead: most connect with an API key, which init never copies
+// into another program's settings, and OpenCode signs in only from version 2.
+func (r *initRun) addMCP(chosen []agent, home string) {
 	var lines, others []string
 	for _, a := range chosen {
+		entry := r.agent(a.name, found(a, home, r.rt.env))
+		var line string
+		var mcp initMCP
 		switch a.name {
 		case "claude-code":
-			lines = append(lines, addClaudeMCP(home, rt))
+			line, mcp = addClaudeMCP(home, r.rt, r.dry)
+		case "gemini-cli":
+			line, mcp = addGeminiMCP(home, r.rt, r.dry)
 		case sharedAgent.name:
-			dir := filepath.Join(home, ".codex")
-			if value, ok := rt.env("CODEX_HOME"); ok && value != "" {
-				dir = value
+			dir := codexDir(home, r.rt.env)
+			if !isDir(dir) {
+				continue
 			}
-			if info, err := os.Stat(dir); err == nil && info.IsDir() {
-				lines = append(lines, addCodexMCP(dir))
-			}
+			line, mcp = addCodexMCP(dir, r.dry)
 		default:
 			others = append(others, a.label)
+			entry.MCP = &initMCP{Status: "manual", Docs: mcpDocs}
+			continue
 		}
+		lines, entry.MCP = append(lines, line), &mcp
 	}
 	if len(others) > 0 {
 		lines = append(lines, fmt.Sprintf("To add String's MCP server to %s, see %s", strings.Join(others, ", "), mcpDocs))
 	}
 	if len(lines) > 0 {
-		fmt.Fprintf(report, "\n%s\n", strings.Join(lines, "\n"))
+		fmt.Fprintf(&r.report, "\n%s\n", strings.Join(lines, "\n"))
 	}
 }
 
 // addClaudeMCP adds the server through Claude Code's own command, which keeps
 // its settings file consistent while Claude Code may be running.
-func addClaudeMCP(home string, rt runtime) string {
+func addClaudeMCP(home string, rt runtime, dry bool) (string, initMCP) {
 	settings := filepath.Join(home, ".claude.json")
 	if dir, ok := rt.env("CLAUDE_CONFIG_DIR"); ok && dir != "" {
 		settings = filepath.Join(dir, ".claude.json")
 	}
-	if line := alreadyThere("Claude Code", claudeServers(settings)); line != "" {
-		return line
+	if line, there := alreadyThere("Claude Code", claudeServers(settings)); line != "" {
+		return line, there
 	}
 	add := []string{"mcp", "add", "--transport", "http", "--scope", "user", mcpName, mcpURL}
+	command := "claude " + strings.Join(add[:len(add)-1], " ") + " " + mcpURLArg
 	claude, err := rt.lookPath("claude")
-	if err != nil {
-		return "Add String's MCP server to Claude Code with: claude " + strings.Join(add[:len(add)-1], " ") + " " + mcpURLArg
+	switch {
+	case err != nil:
+		return "Add String's MCP server to Claude Code with: " + command, initMCP{Status: "manual", Command: command}
+	case dry:
+		return "Would add String's MCP server to Claude Code with: " + command, initMCP{Status: "added", Command: command}
 	}
 	if output, err := rt.program(claude, add...); err != nil {
-		reason, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n")
-		if reason == "" {
-			reason = err.Error()
-		}
-		return "Could not add String's MCP server to Claude Code: " + reason
+		reason := failedBecause(output, err)
+		return "Could not add String's MCP server to Claude Code: " + reason, initMCP{Status: "failed", Command: command, Reason: reason}
 	}
-	return "Added String's MCP server to Claude Code. Sign in to it with: claude mcp login " + mcpName
+	return "Added String's MCP server to Claude Code. Sign in to it with: claude mcp login " + mcpName, initMCP{Status: "added", Command: command}
+}
+
+// failedBecause is why a program that init ran failed: the first line it
+// printed, or else how it ended.
+func failedBecause(output []byte, err error) string {
+	if reason, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n"); reason != "" {
+		return reason
+	}
+	return err.Error()
+}
+
+// addGeminiMCP adds the server through Gemini CLI's own command, which writes
+// it into Gemini CLI's user settings. That command replaces a server that has
+// the name it is given, so init runs it only when it has read the settings and
+// found the name free. Anything else gets the command to run by hand.
+func addGeminiMCP(home string, rt runtime, dry bool) (string, initMCP) {
+	// Gemini CLI keeps its settings under GEMINI_CLI_HOME when that is set.
+	if dir, ok := rt.env("GEMINI_CLI_HOME"); ok && dir != "" {
+		home = dir
+	}
+	settings := filepath.Join(home, ".gemini", "settings.json")
+	add := []string{"mcp", "add", "--scope", "user", "--transport", "http", mcpName, mcpURL}
+	command := "gemini " + strings.Join(add[:len(add)-1], " ") + " " + mcpURLArg
+	servers, err := geminiServers(settings)
+	if err != nil {
+		return fmt.Sprintf("Could not read %s, so String's MCP server was not added to Gemini CLI. Add it with: %s", settings, command), initMCP{Status: "manual", Command: command, Reason: err.Error()}
+	}
+	if line, there := alreadyThere("Gemini CLI", servers); line != "" {
+		return line, there
+	}
+	gemini, err := rt.lookPath("gemini")
+	switch {
+	case err != nil:
+		return "Add String's MCP server to Gemini CLI with: " + command, initMCP{Status: "manual", Command: command}
+	case dry:
+		return "Would add String's MCP server to Gemini CLI with: " + command, initMCP{Status: "added", Command: command}
+	}
+	if output, err := rt.program(gemini, add...); err != nil {
+		reason := failedBecause(output, err)
+		return "Could not add String's MCP server to Gemini CLI: " + reason, initMCP{Status: "failed", Command: command, Reason: reason}
+	}
+	return "Added String's MCP server to Gemini CLI. Sign in to it there with: /mcp auth " + mcpName, initMCP{Status: "added", Command: command}
+}
+
+// geminiServers reads the MCP servers in Gemini CLI's user settings: each
+// server's name and its URLs, which gemini mcp add writes as url and older
+// settings have as httpUrl. Settings that aren't there have none. Gemini CLI
+// also takes comments in the file, which this reader does not, so such a file
+// is an error: init cannot tell which names it takes.
+func geminiServers(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var settings struct {
+		MCPServers map[string]struct {
+			URL     string `json:"url"`
+			HTTPURL string `json:"httpUrl"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, err
+	}
+	servers := map[string]string{}
+	for name, server := range settings.MCPServers {
+		servers[name] = server.URL + " " + server.HTTPURL
+	}
+	return servers, nil
 }
 
 // alreadyThere is init's line for an agent it adds nothing to, or "" when it
@@ -457,7 +717,7 @@ func addClaudeMCP(home string, rt runtime) string {
 // to the text of its entry. A server at String's host is String's under
 // whatever name it has, and init says that name: it is the one the agent's
 // sign-in command takes.
-func alreadyThere(label string, servers map[string]string) string {
+func alreadyThere(label string, servers map[string]string) (string, initMCP) {
 	var hosted string
 	for name, entry := range servers {
 		// The first by name, so two such servers give the same line on every run.
@@ -466,12 +726,12 @@ func alreadyThere(label string, servers map[string]string) string {
 		}
 	}
 	if hosted != "" {
-		return fmt.Sprintf("%s already has String's MCP server, as %s.", label, hosted)
+		return fmt.Sprintf("%s already has String's MCP server, as %s.", label, hosted), initMCP{Status: "unchanged", As: hosted}
 	}
 	if _, taken := servers[mcpName]; taken {
-		return fmt.Sprintf(mcpNameTaken, label)
+		return fmt.Sprintf(mcpNameTaken, label), initMCP{Status: "name_taken"}
 	}
-	return ""
+	return "", initMCP{}
 }
 
 // claudeServers reads the MCP servers in Claude Code's user settings: each
@@ -570,28 +830,31 @@ func codexServers(config string) map[string]string {
 
 // addCodexMCP appends the server to Codex's config.toml. codex mcp add would
 // also start a sign-in and wait for it, holding init until someone finishes it.
-func addCodexMCP(dir string) string {
+func addCodexMCP(dir string, dry bool) (string, initMCP) {
+	command := "codex mcp add " + mcpName + " --url " + mcpURLArg
 	path := filepath.Join(dir, "config.toml")
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "Could not add String's MCP server to Codex: " + err.Error()
+		return "Could not add String's MCP server to Codex: " + err.Error(), initMCP{Status: "failed", Command: command, Reason: err.Error()}
 	}
 	config := string(data)
-	if line := alreadyThere("Codex", codexServers(config)); line != "" {
-		return line
+	if line, there := alreadyThere("Codex", codexServers(config)); line != "" {
+		return line, there
 	}
 	switch {
 	case strings.Contains(config, mcpHost):
 		// The host is where no server's name was read, such as an inline
 		// table or a comment. Any mention of it leaves the file alone.
-		return "Codex already has String's MCP server."
+		return "Codex already has String's MCP server.", initMCP{Status: "unchanged"}
 	case codexInlineServers.MatchString(config):
 		// codex mcp add replaces a server that has the name it is given, so
 		// the command is printed only when the name is free.
 		if codexInlineName.MatchString(config) {
-			return fmt.Sprintf(mcpNameTaken, "Codex")
+			return fmt.Sprintf(mcpNameTaken, "Codex"), initMCP{Status: "name_taken"}
 		}
-		return "Add String's MCP server to Codex with: codex mcp add " + mcpName + " --url " + mcpURLArg
+		return "Add String's MCP server to Codex with: " + command, initMCP{Status: "manual", Command: command}
+	case dry:
+		return fmt.Sprintf("Would add String's MCP server to Codex in %s.", path), initMCP{Status: "added", Command: command}
 	}
 	entry := "[mcp_servers." + mcpName + "]\nurl = \"" + mcpURL + "\"\n"
 	if config != "" {
@@ -608,7 +871,7 @@ func addCodexMCP(dir string) string {
 		}
 	}
 	if err != nil {
-		return "Could not add String's MCP server to Codex: " + err.Error()
+		return "Could not add String's MCP server to Codex: " + err.Error(), initMCP{Status: "failed", Command: command, Reason: err.Error()}
 	}
-	return fmt.Sprintf("Added String's MCP server to Codex in %s. Sign in to it with: codex mcp login %s", path, mcpName)
+	return fmt.Sprintf("Added String's MCP server to Codex in %s. Sign in to it with: codex mcp login %s", path, mcpName), initMCP{Status: "added", Command: command}
 }

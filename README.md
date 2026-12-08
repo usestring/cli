@@ -367,6 +367,9 @@ An agent found on the machine that reads neither, such as Windsurf, Kiro CLI, Qw
 string init                            # ~/.agents/skills, ~/.claude/skills, and agents that read neither
 string init --agent claude-code,codex  # only these, each in its own directory
 string init --no-login                 # without signing in or a trial key, even at a terminal
+string init --dry-run                  # what it would install, add and remove, changing nothing
+string init --json                     # one JSON object: each agent's skill and MCP server, the key, next steps
+string init --agents-md                # two lines in ./AGENTS.md that tell agents when to use string
 string skill                           # print the skill
 string skill --path                    # list the installed copies
 npx skills add usestring/cli           # the same skill through the skills installer
@@ -374,7 +377,18 @@ npx skills add usestring/cli           # the same skill through the skills insta
 
 The first command of a new release also rewrites the skill wherever it is already installed, however `string` was installed, and never installs it anywhere new. To move it where this release puts it, run `string init` again.
 
-`string init` also adds String's [hosted MCP server](https://docs.usestring.ai/mcp/remote) to Claude Code and Codex as `string`, unless the server is already there or another server has that name. An entry for it under another name, such as `string-web-access`, stays as it is, and init prints that name for you to use in place of `string`. Both sign in to it with String, so no key goes into their settings: run `claude mcp login string` or `codex mcp login string` and choose the key each may use. For the other agents it found, init prints the setup page instead: most connect with an API key, which init never copies into another program's settings, and OpenCode signs in only from v2. `--no-mcp` skips this step.
+`string init` also adds String's [hosted MCP server](https://docs.usestring.ai/mcp/remote) to Claude Code, Codex and Gemini CLI as `string`, unless the server is already there or another server has that name. An entry for it under another name, such as `string-web-access`, stays as it is, and init prints that name for you to use in place of `string`. All three sign in to it with String, so no key goes into their settings: run `claude mcp login string` or `codex mcp login string`, or `/mcp auth string` in Gemini CLI, and choose the key each may use. Gemini CLI gets it through `gemini mcp add`, which would replace a server of the same name, so when init cannot read Gemini CLI's settings, or `gemini` is not on PATH, it prints that command instead. For the other agents it found, init prints the setup page instead: most connect with an API key, which init never copies into another program's settings, and OpenCode signs in only from v2. `--no-mcp` skips this step.
+
+`string init --dry-run` says what init would do, file by file and command by command, and does none of it: it writes nothing, runs no other program, and registers no trial key and starts no sign-in. `string init --json` prints one JSON object in place of the text. For each agent it gives the skill's path and whether it was `installed`, `updated`, `unchanged` or `shared` (read from `~/.agents/skills`), and the MCP server's status: `added`, `unchanged` (with the name it has there), `name_taken`, `manual` (with the command to run or the setup page) or `failed` (with the reason). Then come the key init leaves, as `key`, `trial`, `signin`, `signin_failed` or `keyless`, and `next_commands`. With `--json`, init never waits for a sign-in, even at a terminal: it registers a trial key, or else hands back the sign-in's link and code, inside the object, as `string trial --json` and `string login --json` print them. With both, the object has `"dryRun": true` and each status is the one the run would report. Run again, init finds the skill up to date and the MCP server already there, and changes nothing.
+
+`string init --agents-md` also tells the agents that work in a project when to use string, in two lines it adds to the project's `AGENTS.md`, or to its `CLAUDE.md` when only that exists:
+
+```markdown
+## Web pages and search
+When curl or WebFetch returns a blocked, empty or JavaScript-only page, use `string fetch URL` (or `string search "…"`); `string help --all` lists the rest.
+```
+
+It looks in the current directory, or in the directory that `--agents-md PATH` names, and PATH can name the file itself. A file that has the heading already keeps what it has, and init writes to no project file without `--agents-md`. With `--json`, `agentsMd` gives the file's path and its status: `added`, `created` for a new file, `unchanged`, or `failed` with the reason.
 
 ## Project and releases
 

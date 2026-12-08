@@ -224,7 +224,7 @@ var retriesFlag = flagDoc{name: "retries", value: "N", about: "retry up to N tim
 
 // dryRunFlag is --dry-run, the same on each command that takes it, so that
 // help --json says it once.
-var dryRunFlag = flagDoc{name: "dry-run", about: "print the request, key cut short, and what it would cost; send nothing"}
+var dryRunFlag = flagDoc{name: "dry-run", about: "print what it would send or change, and what it would cost; do none of it"}
 
 // outputFlags are the flags of each command that sends one request and prints
 // its response.
@@ -445,31 +445,36 @@ var commandDocs = map[string]commandDoc{
 		summary: "install the string-cli skill for your coding agents",
 		usage: []string{
 			"string init [--agent NAME[,NAME...]] [--no-mcp] [--no-login] [--browser]",
-			"            [--device-name NAME]",
+			"            [--device-name NAME] [--dry-run] [--agents-md [PATH]]",
 		},
 		examples: []string{
 			"string init",
 			"string init --agent claude-code --no-login",
+			"string init --dry-run --json",
+			"string init --agents-md",
 		},
 		returns: []string{
 			"stdout   where it installed the skill: ~/.agents/skills, which most agents",
 			"         read, ~/.claude/skills when Claude Code is here, and its own for any",
 			"         other agent here. Then, with no key set, the sign-in: a person at a",
 			"         terminal waits for it; anyone else gets a trial key where String",
-			"         offers one, or else the link and code",
+			"         offers one, or else the link and code. With --json, one object:",
+			"         each agent's skill and MCP server, the key and next_commands",
 			"exit     0 ok, whether or not the sign-in finishes · 2 bad input",
 		},
 		cost: "Free.",
 		flags: []flagDoc{
 			{name: "agent", value: "NAME[,NAME...]", about: "only these agents, each in its own skills directory, such as claude-code, codex, cursor or gemini-cli"},
-			{name: "no-mcp", about: "don't add String's MCP server to Claude Code and Codex"},
+			{name: "no-mcp", about: "don't add String's MCP server to your agents"},
 			{name: "no-login", about: "skip the sign-in and the trial key"},
 			{name: "browser", about: "sign in as string login --browser does"},
 			{name: "device-name", value: "NAME", about: "the machine's name in the new key's name"},
+			dryRunFlag,
+			{name: "agents-md", about: "tell agents in ./AGENTS.md, or PATH, when to use string"},
 		},
 		more: "https://github.com/usestring/cli#agent-skills",
 		leaves: []leaf{
-			{path: "init", line: "the skill for your agents, MCP and sign-in", costs: "free", keyless: true, effects: "write", exits: basicExits, stdout: "text/plain"},
+			{path: "init", line: "the skill for your agents, MCP and sign-in", costs: "free", keyless: true, effects: "write", exits: basicExits, stdout: "text/plain", json: true},
 		},
 	},
 	"skill": {

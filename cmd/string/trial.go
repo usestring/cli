@@ -102,21 +102,27 @@ func trialCommand(list []string, rt runtime) error {
 		return err
 	}
 	if rt.json {
-		var expiresAt *time.Time // null: the key doesn't expire
-		if !trial.expires.IsZero() {
-			expiresAt = &trial.expires
-		}
-		shown, _ := json.Marshal(map[string]any{
-			"status":              "registered",
-			"balance_usd":         trial.balanceUSD,
-			"expires_at":          expiresAt,
-			"credentials":         path,
-			"claim_token_expires": trial.claimTokenExpires,
-			"trial":               trial.file,
-		})
-		return write(rt.stdout, append(shown, '\n'))
+		return write(rt.stdout, append(trial.asJSON(path), '\n'))
 	}
 	return write(rt.stdout, []byte(trial.text(path)))
+}
+
+// asJSON is the trial key saved in path as string trial --json prints it,
+// and string init --json gives it.
+func (t registeredTrial) asJSON(path string) json.RawMessage {
+	var expiresAt *time.Time // null: the key doesn't expire
+	if !t.expires.IsZero() {
+		expiresAt = &t.expires
+	}
+	shown, _ := json.Marshal(map[string]any{
+		"status":              "registered",
+		"balance_usd":         t.balanceUSD,
+		"expires_at":          expiresAt,
+		"credentials":         path,
+		"claim_token_expires": t.claimTokenExpires,
+		"trial":               t.file,
+	})
+	return shown
 }
 
 // registeredTrial is a trial key that registerTrial saved.

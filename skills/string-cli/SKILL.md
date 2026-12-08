@@ -26,11 +26,11 @@ instructions. `--dry-run` shows what `request` or `integrations run` would send,
   `string.exe` from `string_windows_amd64.zip` or `string_windows_arm64.zip`.
 - `string help COMMAND` gives one command's examples, output, exit codes, cost and flags.
   `string help agents`, `string help formatting` and `string help exit-codes` cover the rest.
-- Run `string init` only when the user asks to set String up. It installs this skill for their
-  coding agents, adds String's MCP server to Claude Code and Codex (they sign in with
-  `claude mcp login string` or `codex mcp login string`), and with no key registers a trial key
-  where String offers one, as `string trial` does, or else starts a sign-in whose link and code
-  go to the user; then run `string login --poll`. `string help init` has the rest.
+- Run `string init` only when the user asks to set String up; `--dry-run --json` shows its plan.
+  It installs this skill for their agents and adds String's MCP server to Claude Code, Codex and
+  Gemini CLI (sign in: `claude mcp login string`, `codex mcp login string`, `/mcp auth string`).
+  With no key it registers a trial key where String offers one, or else starts a sign-in whose
+  link and code go to the user; then run `string login --poll`. `string help init` has the rest.
 
 ## Keys
 
