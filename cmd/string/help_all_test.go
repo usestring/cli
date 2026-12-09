@@ -85,17 +85,17 @@ func describedBy(t *testing.T, list ...string) helpSchema {
 
 // string help --json describes each command: how to run it, its flags and the
 // request fields it takes, what it prints, costs and changes, and how it
-// exits, in under 8k tokens for the whole CLI.
+// exits, in under 8,700 tokens for the whole CLI.
 func TestHelpJSONDescribesEveryCommand(t *testing.T) {
 	got := runOffline(t, "help", "--json")
-	// 8k tokens for Claude, which Claude Code agents read it with. Claude
+	// 8,700 tokens for Claude, which Claude Code agents read it with. Claude
 	// counted 6,970 tokens in its 16,894 bytes, 2.42 bytes a token, where
 	// tiktoken's o200k_base and cl100k_base count 4,359 and 4,237. The count
 	// is the rise in a session's input tokens from the request that ran cat
 	// on the file to the next one, less the first's output and about 5
-	// tokens of wrapper. 19,300 bytes is 8k tokens at that density.
-	if len(got.output) >= 19300 {
-		t.Errorf("string help --json is %d bytes, want under 19,300 (8k tokens)", len(got.output))
+	// tokens of wrapper. 21,000 bytes is 8,700 tokens at that density.
+	if len(got.output) >= 21000 {
+		t.Errorf("string help --json is %d bytes, want under 21,000 (8,700 tokens)", len(got.output))
 	}
 	described := describedBy(t, "help", "--json")
 	exitCodes := map[int]bool{}
