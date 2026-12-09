@@ -648,6 +648,31 @@ var commandDocs = map[string]commandDoc{
 			{path: "balance", line: "the balance as JSON", costs: "key", effects: "read", exits: askExits, stdout: "application/json", json: true},
 		},
 	},
+	"usage": {
+		summary: "print usage and spend by day or hour as JSON",
+		usage:   []string{usageUsage},
+		examples: []string{
+			"string usage --start 2026-11-01 --end 2026-12-01",
+			"string usage --start 2026-12-04T00:00:00Z --granularity hour",
+			"string usage --start 2026-11-01 --domain example.com",
+		},
+		returns: []string{
+			"stdout   the API's usage JSON, as it sends it",
+			"exit     0 ok · 2 a bad window · 3 needs a key with the usage scope · 5 over one",
+			"         read a second · 6 String failed · 7 timed out",
+		},
+		cost: "Free. Needs a key with the usage scope.",
+		flags: []flagDoc{
+			{name: "start", value: "DATE", about: "start of the window: a date (midnight UTC) or a datetime with Z or an offset"},
+			{name: "end", value: "DATE", about: "end of the window, exclusive; defaults to now, and the window spans at most 31 days"},
+			{name: "granularity", value: "day|hour", about: "figures for every day (the default) or every hour"},
+			{name: "domain", value: "DOMAIN", about: "only requests to this domain"},
+		},
+		more: "https://docs.usestring.ai/api-reference/usage",
+		leaves: []leaf{
+			{path: "usage", line: "usage over a window as JSON", costs: "key", effects: "read", exits: askExits, stdout: "application/json", json: true},
+		},
+	},
 	"update": {
 		summary: "replace this copy of string with the latest release",
 		usage: []string{

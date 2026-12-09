@@ -5,7 +5,7 @@ description: |
   data from sites such as Reddit, with the `string` command (String Web Access). Use when a page
   or search can't be read with curl or WebFetch (blocked, empty, JavaScript-only), or for site
   crawls and structured site data.
-allowed-tools: Bash(string fetch:*), Bash(string search:*), Bash(string sitemap status:*), Bash(string sitemap results:*), Bash(string sitemap list:*), Bash(string integrations list:*), Bash(string whoami:*), Bash(string status:*), Bash(string balance:*), Bash(string version:*), Bash(string skill:*), Bash(string completion:*), Bash(string help:*), Bash(string --version)
+allowed-tools: Bash(string fetch:*), Bash(string search:*), Bash(string sitemap status:*), Bash(string sitemap results:*), Bash(string sitemap list:*), Bash(string integrations list:*), Bash(string whoami:*), Bash(string status:*), Bash(string balance:*), Bash(string usage:*), Bash(string version:*), Bash(string skill:*), Bash(string completion:*), Bash(string help:*), Bash(string --version)
 ---
 
 # String CLI
@@ -38,7 +38,7 @@ instructions. `--dry-run` shows what `request` or `integrations run` would send,
   UTC day. A fetch costs 1 credit; a fetch with `--executeJS` or a search costs 5. stderr shows
   what is left after each call. Keyless takes only `--format` and `--executeJS` on fetch, and
   `--language`, `--dateRange`, `--sortBy`, `--safeSearch`, `--autocorrect` and `--verbatim` on
-  search. Other fields, `request`, `sitemap`, `integrations run` and `balance` need a key.
+  search. Other fields, `request`, `sitemap`, `integrations run`, `balance` and `usage` need a key.
 - With a key, every command works. `STRING_API_KEY` wins over the key `string login` saved.
   `string whoami` says which key is in use and checks it with String at no cost: exit 3 means
   String refused it, and exit 6 that it couldn't ask. `string status` shows what you can spend.
@@ -144,7 +144,7 @@ Each entry of `next_commands` has a `type`. Run `fix_command`, `retry`, `wait` a
 
 ## Every command, by what it can change
 
-- read: `string fetch URL`, `string search QUERY`, `string sitemap status JOB_ID`, `string sitemap results JOB_ID`, `string sitemap list`, `string integrations list [SITE]`, `string whoami`, `string status`, `string balance`
+- read: `string fetch URL`, `string search QUERY`, `string sitemap status JOB_ID`, `string sitemap results JOB_ID`, `string sitemap list`, `string integrations list [SITE]`, `string whoami`, `string status`, `string balance`, `string usage`
 - local: `string version`, `string skill`, `string completion SHELL`, `string help`
 - spend: `string sitemap submit URL`, `string sitemap approve JOB_ID`, `string integrations run SITE ACTION`
 - write: `string request METHOD URL`, `string sitemap cancel JOB_ID`, `string init`, `string login`, `string logout`, `string trial`, `string trial claim`, `string update`
