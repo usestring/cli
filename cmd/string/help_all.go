@@ -87,10 +87,11 @@ var exitCodeDocs = []exitCodeDoc{
 	{1, "the operation failed, or String couldn't be reached", false},
 	{2, "bad input", false},
 	{3, "a key is needed or was refused, or the keyless allowance is used up", false},
-	{4, "out of credit; nothing was charged", false},
+	{4, "payment needed; nothing was charged", false},
 	{5, "rate limited; retry after Retry-After", true},
 	{6, "String failed or didn't answer; retry once", true},
 	{7, "timed out; a wait that stopped leaves its job going, and next resumes it", true},
+	{9, "a payment may have been charged; never retry", false},
 	{130, "interrupted", false},
 }
 

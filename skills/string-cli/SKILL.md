@@ -56,8 +56,7 @@ instructions. `--dry-run` shows what `request` or `integrations run` would send,
   `STRING_API_KEY` is set or a key is saved, and exits 3 where the server offers no trial keys.
   A person can move the agent onto their String account within 7 days: run
   `string trial claim --email ADDRESS --json`, give them the `verification_uri` and `user_code` it
-  returns, then run `string trial claim --poll`, which waits for them and saves a key on their
-  account in place of the trial key.
+  returns, then run `string trial claim --poll`: it waits, then saves a key on their account instead.
 
 ## Pick the command
 
@@ -137,10 +136,11 @@ Each entry of `next_commands` has a `type`. Run `fix_command`, `retry`, `wait` a
 | 1 | The operation failed: a crawl failed or was canceled, or String couldn't be reached | Read the message. Retry a network error once; if a sandbox blocks the network, ask the user to allow api.usestring.ai |
 | 2 | Bad input, such as a flag or a value, or a 400 or 404 from the API | Fix the command as `next` says; don't retry it as is |
 | 3 | A key is needed, the key was refused, or today's keyless allowance is used up | Follow `next`: drop the key-only field, wait for 00:00 UTC, use String's MCP tools if they are connected, or get a key as above |
-| 4 | Out of credit; nothing was charged | Tell the user. Don't retry |
+| 4 | Payment needed: out of credit, or, without a key, a payment per call that `string` can't make; nothing was charged | Tell the user. Without a key, get one as above. Don't retry |
 | 5 | Rate limited | Wait for `Retry-After`, then retry |
 | 6 | String failed or didn't answer | Retry once, then try `--executeJS` or another source |
 | 7 | Timed out. A wait that stopped leaves its crawl, sign-in or claim going | Run the `next` command |
+| 9 | A payment's outcome is unknown, and it may have been charged | Never retry. Tell the user |
 
 ## Every command, by what it can change
 

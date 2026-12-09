@@ -59,6 +59,8 @@ type failure struct {
 	// next are the steps out of the failure. Without them, the --json
 	// envelope reads them from nextStep.
 	next []nextCommand
+	// payment is what a 402 offered a caller without a key.
+	payment *paymentOffer
 }
 
 // nextCommand is one step out of a failure, in the --json envelope's
@@ -313,6 +315,9 @@ func (f *failure) envelope() map[string]any {
 	if len(f.nextActions) > 0 {
 		envelope["next_actions"] = f.nextActions
 	}
+	if f.payment != nil {
+		envelope["payment"] = f.payment
+	}
 	return envelope
 }
 
@@ -366,6 +371,20 @@ func httpFailure(response *http.Response, data []byte, keyless bool) *failure {
 		}
 	}
 	f.retryable = body.Retryable
+	// A 402 with a key is the account out of credit. Without one, it offers
+	// a payment per call, which string reads but can't make yet.
+	if status == http.StatusPaymentRequired && !keyless {
+		f.reason = "out_of_credit"
+	} else if status == http.StatusPaymentRequired {
+		if f.payment = paymentOffered(response.Header, body.NextActions); f.payment != nil {
+			f.reason = "payment_offered"
+			note := "string can't pay per call yet."
+			if ways := f.payment.ways(); ways != "" {
+				note = "Offered: " + ways + ". " + note
+			}
+			f.notes = append(f.notes, note)
+		}
+	}
 	if seconds, err := strconv.ParseInt(strings.TrimSpace(response.Header.Get("Retry-After")), 10, 64); err == nil {
 		f.retryAfter = &seconds
 		f.notes = append(f.notes, fmt.Sprintf("Retry-After: %d", seconds))
@@ -387,6 +406,8 @@ func httpFailure(response *http.Response, data []byte, keyless bool) *failure {
 		f.nextStep, f.helpURL = needsKey, helpURL
 	case status == http.StatusUnauthorized:
 		f.nextStep = "check STRING_API_KEY, or run `string login` to save a new key"
+	case f.payment != nil:
+		f.nextStep = needsKey
 	default:
 		f.nextStep = apiNextStep(body.NextActions)
 		if f.nextStep == "" && status == http.StatusPaymentRequired && body.TopUpURL != "" {

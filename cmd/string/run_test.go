@@ -698,9 +698,15 @@ func TestIntegrationsListAndRunTakeTheInputFieldsAsFlags(t *testing.T) {
 		}
 	})
 
+	// The catalog is a line a site; --full says what each action does.
 	listed := invoke(t, []string{"integrations"}, baseURL, "")
-	if listed.status != 0 || !strings.Contains(listed.output, "reddit         Reddit posts with their comment trees.\n  post         Read one Reddit post") || authorized[0] {
-		t.Errorf("list %+v", listed)
+	if want := "1 site integrations and their actions. string integrations list SITE shows an action's flags, and --full what each action does.\n\nreddit  post\n"; listed.status != 0 || listed.output != want || authorized[0] {
+		t.Errorf("list %+v\nwant\n%s", listed, want)
+	}
+	for _, list := range [][]string{{"integrations", "--full"}, {"integrations", "list", "--full"}} {
+		if full := invoke(t, list, baseURL, ""); full.status != 0 || !strings.Contains(full.output, "reddit         Reddit posts with their comment trees.\n  post         Read one Reddit post") {
+			t.Errorf("%q: %+v", list, full)
+		}
 	}
 	site := invoke(t, []string{"integrations", "list", "reddit"}, baseURL, "")
 	for _, want := range []string{"string integrations run reddit post\n", "--post TEXT\n      (required) The post's URL or id.", "--sort best|top", "--flairs TEXT (repeatable)", "Example: string integrations run reddit post --post https://www.reddit.com/r/golang/comments/1xapaw7/ --maxPages 3"} {
@@ -722,8 +728,46 @@ func TestIntegrationsListAndRunTakeTheInputFieldsAsFlags(t *testing.T) {
 	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--post", "1xapaw7"}, baseURL, ""); got.status != 3 || !strings.Contains(got.errors, "needs a key") {
 		t.Errorf("keyless run %+v", got)
 	}
+	// An action's help needs no key and reads the manifest once, and it
+	// gives that action, not the whole site.
+	for _, c := range []struct {
+		key  string
+		help string
+	}{{"", "--help"}, {"", "-h"}, {"test-key", "--help"}} {
+		before := len(authorized)
+		got := invoke(t, []string{"integrations", "run", "reddit", "post", c.help}, baseURL, c.key)
+		want := "string integrations run reddit post\n  Read one Reddit post and its comment tree.\n  --post TEXT\n      (required) The post's URL or id.\n"
+		example := "  Example: string integrations run reddit post --post https://www.reddit.com/r/golang/comments/1xapaw7/ --maxPages 3\n"
+		if got.status != 0 || !strings.HasPrefix(got.output, want) || !strings.HasSuffix(got.output, example) || strings.Contains(got.output, "comment trees") || len(authorized)-before != 1 || authorized[before] != (c.key != "") {
+			t.Errorf("run %s with key %q: %+v, after %d requests", c.help, c.key, got, len(authorized)-before)
+		}
+	}
+	// After --, --help is an argument, so a run without a key is refused
+	// before it sends anything.
+	requests := len(authorized)
+	if got := invoke(t, []string{"integrations", "run", "reddit", "post", "--", "--help"}, baseURL, ""); got.status != 3 || !strings.Contains(got.errors, "needs a key") || len(authorized) != requests {
+		t.Errorf("keyless run with --help after --: %+v, after %d requests", got, len(authorized)-requests)
+	}
 	if len(posts) != 1 {
 		t.Errorf("refused runs reached the API: %v", posts)
+	}
+}
+
+// The catalog gives each site a line, its actions after its name, with the
+// names in one column however long each is.
+func TestTheIntegrationsCatalogIsALineASite(t *testing.T) {
+	baseURL := api(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"sites":[{"name":"x","description":"X posts.","actions":[{"name":"post","description":"One post."},{"name":"user","description":"One user."}]},`+
+			`{"name":"linkedin","description":"LinkedIn.","actions":[{"name":"company","description":"One company."}]}]}`)
+	})
+
+	got := invoke(t, []string{"integrations"}, baseURL, "")
+
+	want := "2 site integrations and their actions. string integrations list SITE shows an action's flags, and --full what each action does.\n\n" +
+		"x         post, user\n" +
+		"linkedin  company\n"
+	if got.status != 0 || got.output != want {
+		t.Errorf("%+v\nwant\n%s", got, want)
 	}
 }
 

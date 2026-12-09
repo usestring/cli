@@ -17,21 +17,24 @@ import (
 // integrationSite is one site's entry in the catalog or its manifest. Only
 // the manifest carries each action's input schema and examples.
 type integrationSite struct {
-	Name        string `json:"name"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Version     string `json:"version"`
-	Actions     []struct {
-		Name        string      `json:"name"`
-		Description string      `json:"description"`
-		Input       inputSchema `json:"input"`
-		Examples    []struct {
-			Input map[string]any `json:"input"`
-		} `json:"examples"`
-		// Requests and Billing are what a run costs, as the action lists it.
-		Requests requestBand   `json:"requests"`
-		Billing  actionBilling `json:"billing"`
-	} `json:"actions"`
+	Name        string              `json:"name"`
+	Title       string              `json:"title"`
+	Description string              `json:"description"`
+	Version     string              `json:"version"`
+	Actions     []integrationAction `json:"actions"`
+}
+
+// integrationAction is one of a site's actions.
+type integrationAction struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	Input       inputSchema `json:"input"`
+	Examples    []struct {
+		Input map[string]any `json:"input"`
+	} `json:"examples"`
+	// Requests and Billing are what a run costs, as the action lists it.
+	Requests requestBand   `json:"requests"`
+	Billing  actionBilling `json:"billing"`
 }
 
 // inputSchema is an action's input, a JSON Schema object.
@@ -365,6 +368,10 @@ func integrationsCommand(list []string, rt runtime) error {
 	if slices.Contains([]string{"--help", "-h", "help"}, list[0]) {
 		return write(rt.stdout, []byte(helpFor("integrations")))
 	}
+	// string integrations --full is string integrations list --full.
+	if strings.HasPrefix(list[0], "-") {
+		list = append([]string{"list"}, list...)
+	}
 	key, err := apiKey(rt.env)
 	if err != nil {
 		return &failure{exit: exitAuth, code: "invalid_key", message: err.Error()}
@@ -384,7 +391,7 @@ func integrationsCommand(list []string, rt runtime) error {
 }
 
 func listIntegrations(caller apiClient, list []string) error {
-	parsed, err := parseArgs(list)
+	parsed, err := parse(list, spec{switches: []string{"full"}})
 	if err != nil {
 		return usage(err)
 	}
@@ -412,7 +419,7 @@ func listIntegrations(caller apiClient, list []string) error {
 		return err
 	}
 	var out strings.Builder
-	if len(parsed.positionals) == 0 {
+	if len(parsed.positionals) == 0 && parsed.switches["full"] {
 		fmt.Fprintf(&out, "%d site integrations. string integrations list SITE shows an action's flags.\n", len(catalog.Sites))
 		for _, site := range catalog.Sites {
 			fmt.Fprintf(&out, "\n%-14s %s\n", site.Name, brief(site.Description))
@@ -422,25 +429,50 @@ func listIntegrations(caller apiClient, list []string) error {
 		}
 		return write(caller.rt.stdout, []byte(out.String()))
 	}
+	// The catalog is one line a site, its name and its actions' names, so
+	// that a reader finds a site without paging through what each action
+	// does: --full says that, and list SITE gives an action's flags.
+	if len(parsed.positionals) == 0 {
+		width := 0
+		for _, site := range catalog.Sites {
+			width = max(width, len(site.Name))
+		}
+		fmt.Fprintf(&out, "%d site integrations and their actions. string integrations list SITE shows an action's flags, and --full what each action does.\n\n", len(catalog.Sites))
+		for _, site := range catalog.Sites {
+			names := make([]string, len(site.Actions))
+			for i, action := range site.Actions {
+				names[i] = action.Name
+			}
+			fmt.Fprintf(&out, "%-*s  %s\n", width, site.Name, strings.Join(names, ", "))
+		}
+		return write(caller.rt.stdout, []byte(out.String()))
+	}
 	for _, site := range catalog.Sites {
 		fmt.Fprintf(&out, "%s %s: %s\n", site.Name, site.Version, site.Description)
 		for _, action := range site.Actions {
-			names := flagOrder(action.Input.Properties, action.Input.Required)
-			fmt.Fprintf(&out, "\nstring integrations run %s %s\n  %s\n", site.Name, action.Name, action.Description)
-			for _, name := range names {
-				property := action.Input.Properties[name]
-				required := ""
-				if slices.Contains(action.Input.Required, name) {
-					required = "(required) "
-				}
-				fmt.Fprintf(&out, "  --%s%s\n      %s%s\n", name, property.hint(), required, property.Description)
-			}
-			if len(action.Examples) > 0 {
-				fmt.Fprintf(&out, "  Example: string integrations run %s %s%s\n", site.Name, action.Name, exampleFlags(action.Examples[0].Input, names))
-			}
+			out.WriteString("\n")
+			writeAction(&out, site.Name, action)
 		}
 	}
 	return write(caller.rt.stdout, []byte(out.String()))
+}
+
+// writeAction writes how to run one of site's actions: the command, what it
+// does, each flag with what it takes, the required ones first, and an example.
+func writeAction(out *strings.Builder, site string, action integrationAction) {
+	names := flagOrder(action.Input.Properties, action.Input.Required)
+	fmt.Fprintf(out, "string integrations run %s %s\n  %s\n", site, action.Name, action.Description)
+	for _, name := range names {
+		property := action.Input.Properties[name]
+		required := ""
+		if slices.Contains(action.Input.Required, name) {
+			required = "(required) "
+		}
+		fmt.Fprintf(out, "  --%s%s\n      %s%s\n", name, property.hint(), required, property.Description)
+	}
+	if len(action.Examples) > 0 {
+		fmt.Fprintf(out, "  Example: string integrations run %s %s%s\n", site, action.Name, exampleFlags(action.Examples[0].Input, names))
+	}
 }
 
 func runIntegration(caller apiClient, list []string) error {
@@ -451,7 +483,10 @@ func runIntegration(caller apiClient, list []string) error {
 		return usage(fmt.Errorf("Usage: string integrations run SITE ACTION [--FIELD VALUE ...]"))
 	}
 	siteName, actionName := list[0], list[1]
-	if caller.key == "" {
+	// An action's help comes from its manifest, which needs no key. Any -h
+	// is --help by now, and a --help after -- is an argument, not a request.
+	help := slices.Contains(beforeDashes(list[2:]), "--help")
+	if caller.key == "" && !help {
 		return &failure{
 			exit:     exitAuth,
 			code:     "key_required",
@@ -486,7 +521,9 @@ func runIntegration(caller apiClient, list []string) error {
 			return usage(err)
 		}
 		if parsed.help {
-			return listIntegrations(caller, []string{siteName})
+			var out strings.Builder
+			writeAction(&out, site.Name, action)
+			return write(caller.rt.stdout, []byte(out.String()))
 		}
 		if len(parsed.positionals) > 0 {
 			return usage(fmt.Errorf("Unexpected argument %q: every input is a flag, such as --%s", parsed.positionals[0], firstOr(flagOrder(action.Input.Properties, action.Input.Required), "FIELD")))

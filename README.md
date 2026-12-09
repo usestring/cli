@@ -173,7 +173,7 @@ X-String-Cli-Mode: interactive
 {"body":"{\"sku\":\"A1\"}","format":"json","method":"POST","url":"https://api.example.com/orders"}
 ```
 
-The cost is an estimate. With a key, what a fetch costs depends on how String fetches the page, so the dry run gives the most it can cost at Starter rates, the highest on the [pricing page](https://docs.usestring.ai/get-started/pricing); a search costs that much for each page of about ten results. Without a key, it says what the call takes of the day's keyless allowance, and what this machine's last keyless call today said was left. A crawl costs its quote, so `sitemap submit --dry-run` says how many pages the quote will count. Whatever refuses a command refuses its dry run the same way, such as a field that needs a key or an `-o` path that can't take a file. `--fields` chooses fields of an answer, and a dry run gets none, so it prints its request whole.
+The cost is an estimate. With a key, what a fetch costs depends on how String fetches the page, so the dry run gives the most it can cost at Starter rates, the highest on the [pricing page](https://docs.usestring.ai/get-started/pricing); a search costs that much for each page of about ten results. Without a key, it says what the call takes of the day's keyless allowance, and what this machine's last keyless call today said was left. Where that was too little for the call, String would ask instead for a payment for the call, of at most the same Starter price, which `string` can't make yet. `fetch`, `search` and `request` read those rates and the allowance from String's price list, which is public, so it goes without a key; when the list doesn't answer within 5 seconds, the dry run gives the prices this release has, and says so. A crawl costs its quote, so `sitemap submit --dry-run` says how many pages the quote will count. Whatever refuses a command refuses its dry run the same way, such as a field that needs a key or an `-o` path that can't take a file. `--fields` chooses fields of an answer, and a dry run gets none, so it prints its request whole.
 
 `--fields` keeps only the fields it names of the JSON a command prints, so an agent reads only what it needs. Where the JSON holds a list of records, the names apply to each record and the rest of the answer stays as it came. The lists are search's `results` (or `images`, `places` or `products` for those search types), a crawl's `urls`, `sitemap list`'s `jobs`, and the `sites` and `data` of integrations. Elsewhere the names apply to the object itself, and a dotted name reaches inside one:
 
@@ -237,12 +237,13 @@ stderr keeps its lines and the error, as without `--events`. A command refused b
 A [site integration](https://docs.usestring.ai/sites) is a set of typed actions over one website. For example, `reddit post` reads a post with its whole comment tree, and `yelp business` reads business records. An action takes an input and returns rows in a fixed shape. Most actions bill the requests they make, like fetches. Some bill per row returned instead: the Reddit actions do, and each post and each comment is a row, so one large thread can cost far more than a fetch. Cap a per-row call with the action's paging or limit flag, such as `--maxPages` on `reddit post`. The response's `billing` block shows how a call was charged, and the [pricing page](https://docs.usestring.ai/get-started/pricing#site-integrations) has the rates.
 
 ```bash
-string integrations                     # every site and its actions; no key needed
+string integrations                     # every site, a line each with its actions; no key needed
+string integrations --full              # every site and action, with what each does
 string integrations list reddit         # reddit's actions, each with its flags and an example
 string integrations run reddit post --post https://www.reddit.com/r/technology/comments/1xapaw7/ --maxPages 2
 ```
 
-**Each flag is a field of the action's input, spelled exactly as the field.** Reddit's `post` action takes `post`, `sort` and `maxPages`, so its flags are `--post`, `--sort` and `--maxPages`, the same names the integration docs and the manifest use. A list field takes one item per flag (`--items a --items b`) or a JSON array. `run` prints the JSON response: `data` holds the rows, and `failures` lists any input that produced none. `list` needs no key; `run` needs one.
+**Each flag is a field of the action's input, spelled exactly as the field.** Reddit's `post` action takes `post`, `sort` and `maxPages`, so its flags are `--post`, `--sort` and `--maxPages`, the same names the integration docs and the manifest use. A list field takes one item per flag (`--items a --items b`) or a JSON array. `run` prints the JSON response: `data` holds the rows, and `failures` lists any input that produced none. `list` needs no key, and neither does `run SITE ACTION --help`, which gives that action's flags from one read of the manifest; `run` needs one.
 
 `run --dry-run` reads the action's manifest, checks the input against it as the API would, and prints the request `run` would send, without sending it. A required input that is missing, one the action doesn't take, or a value of the wrong type, not among the values the field lists, or past its bounds exits 2 and names each problem. The cost comes from the manifest too. For an action that bills its requests, it counts them from the action's request band and the items or pages the input asks for, and gives the most they can cost at Starter rates; for one that bills per row or per run, it gives the listed price.
 
@@ -290,11 +291,14 @@ A command that goes well can end its JSON with `next_commands` too: a crawl's an
 | 1 | Any other failure, such as a network error |
 | 2 | Bad input or usage |
 | 3 | Needs a key, or the key was refused (401, 403, or a keyless refusal) |
-| 4 | Out of credit (402) |
+| 4 | Payment needed (402): out of credit, or, without a key, a payment per call that `string` can't make yet |
 | 5 | Rate limited (429) |
 | 6 | Upstream failure (5xx) |
 | 7 | Timeout |
+| 9 | Reserved for a payment whose outcome is unknown, which may have been charged: never retry |
 | 130 | Interrupted |
+
+A 402 says why in `reason`: `out_of_credit` with a key, or `payment_offered` without one, when String offers to take a payment for each call. `payment` then gives `max_usd`, the most one call can cost, and in `offers` each way to pay from the `PAYMENT-REQUIRED` (x402) and `WWW-Authenticate: Payment` (MPP) headers: its protocol, scheme or method and intent, network, asset, amount and the address it pays. `string` can't make such a payment yet, so its next step is a key, from `string login` or `STRING_API_KEY`.
 
 Each request to String has a time limit: 120 seconds, 300 for `integrations run`, and 90 for any request under a coding agent, which stays under the 2 minutes some agents allow a command. `--timeout DURATION` sets another, as `90s`, `5m` or a number of seconds, and `--timeout 0` sets none. With `--wait` or `--poll`, it limits the whole wait instead (see [sitemap crawls](#commands) and [keys](#keys)). A request that runs past its limit, or whose answer stops arriving for 60 seconds, exits 7 with code `timeout`, and the error suggests a longer `--timeout`.
 
