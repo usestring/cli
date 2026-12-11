@@ -138,7 +138,7 @@ Each entry of `next_commands` has a `type`. Run `fix_command`, `retry`, `wait` a
 | 3 | A key is needed, the key was refused, or today's keyless allowance is used up | Follow `next`: drop the key-only field, wait for 00:00 UTC, use String's MCP tools if they are connected, or get a key as above |
 | 4 | Payment needed: out of credit, or, without a key, a payment per call that `string` can't make; nothing was charged | Tell the user. Without a key, get one as above. Don't retry |
 | 5 | Rate limited | Wait for `Retry-After`, then retry |
-| 6 | String failed or didn't answer | Retry once, then try `--executeJS` or another source |
+| 6 | String failed or didn't answer | Retry once, then try `--executeJS` or another source. If String keeps failing, offer to report it with `string support "MESSAGE"`: what you ran, the exit code, any `x-request-id`, never a key. It emails String support at once, and they reply to the account's email, so send it only once the user agrees |
 | 7 | Timed out. A wait that stopped leaves its crawl, sign-in or claim going | Run the `next` command |
 | 9 | A payment's outcome is unknown, and it may have been charged | Never retry. Tell the user |
 
@@ -147,4 +147,4 @@ Each entry of `next_commands` has a `type`. Run `fix_command`, `retry`, `wait` a
 - read: `string fetch URL`, `string search QUERY`, `string sitemap status JOB_ID`, `string sitemap results JOB_ID`, `string sitemap list`, `string integrations list [SITE]`, `string whoami`, `string status`, `string balance`, `string usage`
 - local: `string version`, `string skill`, `string completion SHELL`, `string help`
 - spend: `string sitemap submit URL`, `string sitemap approve JOB_ID`, `string integrations run SITE ACTION`
-- write: `string request METHOD URL`, `string sitemap cancel JOB_ID`, `string init`, `string login`, `string logout`, `string trial`, `string trial claim`, `string update`
+- write: `string request METHOD URL`, `string sitemap cancel JOB_ID`, `string init`, `string login`, `string logout`, `string trial`, `string trial claim`, `string support MESSAGE`, `string update`

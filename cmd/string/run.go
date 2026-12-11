@@ -1293,6 +1293,8 @@ func execute(list []string, rt runtime) (err error) {
 		return balanceCommand(list[1:], rt)
 	case "usage":
 		return usageCommand(list[1:], rt)
+	case "support":
+		return supportCommand(list[1:], rt)
 	case "update":
 		return updateCommand(list[1:], rt)
 	case "completion":
