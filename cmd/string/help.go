@@ -674,6 +674,31 @@ var commandDocs = map[string]commandDoc{
 			{path: "usage", line: "usage over a window as JSON", costs: "key", effects: "read", exits: askExits, stdout: "application/json", json: true},
 		},
 	},
+	"support": {
+		summary: "email String support for the account that owns the key",
+		usage: []string{
+			"string support MESSAGE [--subject TEXT]",
+			"string support - [--subject TEXT]      MESSAGE from stdin",
+		},
+		examples: []string{
+			`string support "Every fetch of example.com has exited 6 since 09:00 UTC"`,
+			`string support - --subject "Crawl stuck" < notes.txt`,
+		},
+		returns: []string{
+			"stdout   where it went, and where replies go: the email of the account that",
+			"         owns the key. --json gives one object",
+			"exit     0 sent · 2 bad input · 3 needs a key, or a person must claim the trial",
+			"         key · 5 five sent in the last hour · 6 String failed · 7 timed out",
+		},
+		cost: "Free. Needs a key. It sends at once, to a person, so ask the user first.\nSupport sees the message, its subject, and string's version and system (only\nthe version with DO_NOT_TRACK=1).",
+		flags: []flagDoc{
+			{name: "subject", value: "TEXT", about: "the email's subject, up to 200 characters"},
+		},
+		more: "https://github.com/usestring/cli#support",
+		leaves: []leaf{
+			{path: "support", args: []string{"MESSAGE"}, line: "email String support for the key's account", costs: "key", effects: "write", exits: askExits, stdout: "text/plain", json: true},
+		},
+	},
 	"update": {
 		summary: "replace this copy of string with the latest release",
 		usage: []string{
@@ -794,7 +819,8 @@ stdout holds the result and nothing else:
   sitemap, balance,
   integrations run
   status, login, trial, text for a person; --json gives one JSON object
-  whoami, version
+  whoami, version,
+  support
 A crawl's JSON, and the link login and trial claim print with --json, can
 end with next_commands, the steps that carry on from them: read for the next
 page or the pages crawled, wait, or spend, which needs the user's go.

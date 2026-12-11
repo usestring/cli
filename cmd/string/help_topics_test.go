@@ -90,8 +90,8 @@ func TestTheHelpForAllOfStringGreetsAnAgent(t *testing.T) {
 // every command is. A page left out of it is a command nobody finds there.
 func TestTheHelpForAllOfStringFitsOnOneScreen(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(help, "\n"), "\n")
-	if last := lines[len(lines)-1]; len(lines) > 26 || !strings.Contains(last, "string help --all") {
-		t.Errorf("the help for all of string is %d lines and ends %q; want 26 at most, ending with string help --all", len(lines), last)
+	if last := lines[len(lines)-1]; len(lines) > 27 || !strings.Contains(last, "string help --all") {
+		t.Errorf("the help for all of string is %d lines and ends %q; want 27 at most, ending with string help --all", len(lines), last)
 	}
 	for _, line := range lines {
 		if utf8.RuneCountInString(line) > helpWidth {
