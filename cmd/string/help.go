@@ -729,9 +729,9 @@ var envDocs = []termDoc{
 	{"STRING_DOWNLOAD_URL", "where string update takes releases from, for tests"},
 	{"STRING_NO_DEPRECATION_WARNINGS", "1 silences what string says ahead of a change, such as the notice for fetch --json"},
 	{"STRING_COMPAT", "0.2 will keep 0.2's output and exit codes once 0.4 changes them, and silences those notices now"},
-	{"DO_NOT_TRACK", "1 sends String only string's version"},
+	{"DO_NOT_TRACK", "1 sends String only string's version, and makes no install id"},
 	{"CI", "set to anything but false or 0: a CI job, where nobody approves a sign-in and nothing updates itself"},
-	{"XDG_CONFIG_HOME", "where the saved key lives: $XDG_CONFIG_HOME/string, or ~/.config/string without it"},
+	{"XDG_CONFIG_HOME", "where the saved key and the install id live: $XDG_CONFIG_HOME/string, or ~/.config/string without it"},
 	{"XDG_CACHE_HOME", "where fetch keeps a page read in parts for 15 minutes: $XDG_CACHE_HOME/string/fetch, or ~/.cache/string/fetch"},
 	{"CLAUDE_CONFIG_DIR", "where init finds Claude Code's settings"},
 	{"CODEX_HOME", "where init finds Codex's settings"},
@@ -781,7 +781,10 @@ Each request to String carries:
   X-String-CLI-Mode     interactive, agent, non-interactive or ci
   X-String-Agent        the agent's name, under an agent
   X-String-Agent-Raw    AI_AGENT as it was set
-With DO_NOT_TRACK=1 it carries only User-Agent: string-cli/VERSION.
+  X-String-Command      the command, such as fetch or sitemap submit
+  X-String-Install-Id   a random id, made once and kept beside the saved key
+The sign-in service gets neither of the last two. With DO_NOT_TRACK=1 a
+request carries only User-Agent: string-cli/VERSION, and string makes no id.
 
 Learn more: https://github.com/usestring/cli#coding-agents
 `,

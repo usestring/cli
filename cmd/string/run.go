@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -81,6 +82,14 @@ type runtime struct {
 	random func() float64
 	// events writes a crawl's wait as records on stdout, for --events.
 	events *eventStream
+	// command is the command this run is, such as sitemap submit, which
+	// requests to String name in X-String-Command.
+	command string
+	// installID gives the id that requests to String carry in
+	// X-String-Install-Id. It reads or makes the id when a request first
+	// needs it, gives the same one for the rest of the run, and gives "" when
+	// none can be kept. execute sets it before a command runs.
+	installID func() string
 }
 
 func (rt runtime) binary() (string, error) {
@@ -1268,6 +1277,8 @@ func execute(list []string, rt runtime) (err error) {
 	if rt.json && slices.Contains(beforeDashes(list), "--help") {
 		return helpJSON(rt, commandWords(list))
 	}
+	rt.command = commandName(list)
+	rt.installID = sync.OnceValue(func() string { return keptInstallID(rt.env) })
 	switch list[0] {
 	case "--version", "-v":
 		return write(rt.stdout, []byte("string "+version+"\n"))
