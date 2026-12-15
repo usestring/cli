@@ -312,6 +312,19 @@ The retries stay within the request's time limit: none starts once its wait woul
 
 Ctrl-C prints what it leaves behind: a crawl or a sign-in that keeps going, with the command that picks it up, or a request that may already have been processed. Under `--json` that is the error envelope, with code `interrupted`. `string` then ends the way SIGINT ends a program, so the shell sees 130 and a script that runs `string` stops too. On Windows it exits 130.
 
+## Support
+
+`string support` emails String support at once, for the account that owns the key in use. It's meant for an agent that hits a problem it can't fix, or whose user asks it to tell String something:
+
+```bash
+string support "Every fetch of example.com has exited 6 since 09:00 UTC"
+string support - --subject "Crawl stuck" < notes.txt   # the message from stdin
+```
+
+It prints where the message went and where replies go, which is the email of the account that owns the key. The message starts by saying that an agent sent it through the String CLI for that account. String chooses both addresses, and nothing on the command line can change them. Along with the message and its `--subject`, support sees the account, its organization, and the version and system of `string`. With `DO_NOT_TRACK=1`, only the version goes. `--json` prints `sent`, `to`, `reply_to`, `subject` and `organization` as one object.
+
+It needs a key. A refused key exits 3 and says to run `string login`. A trial key nobody has claimed also exits 3, because support would have no one to reply to: a person claims it first with `string trial claim`. An organization can send five requests an hour, and the sixth exits 5 with `Retry-After`. A message can be up to 10,000 characters and a subject up to 200.
+
 ## Updating
 
 ```bash
