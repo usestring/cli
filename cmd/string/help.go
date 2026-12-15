@@ -675,28 +675,40 @@ var commandDocs = map[string]commandDoc{
 		},
 	},
 	"support": {
-		summary: "email String support for the account that owns the key",
+		summary: "email String support, signed in or with --email",
 		usage: []string{
-			"string support MESSAGE [--subject TEXT]",
-			"string support - [--subject TEXT]      MESSAGE from stdin",
+			"string support MESSAGE [--subject TEXT] [--email ADDRESS] [--name NAME]",
+			"string support - [flags]               MESSAGE from stdin",
 		},
 		examples: []string{
 			`string support "Every fetch of example.com has exited 6 since 09:00 UTC"`,
 			`string support - --subject "Crawl stuck" < notes.txt`,
+			`string support "string login keeps exiting 3" --email ADDRESS --name NAME`,
 		},
 		returns: []string{
 			"stdout   where it went, and where replies go: the email of the account that",
-			"         owns the key. --json gives one object",
-			"exit     0 sent · 2 bad input · 3 needs a key, or a person must claim the trial",
-			"         key · 5 five sent in the last hour · 6 String failed · 7 timed out",
+			"         owns the key, or else --email, which String has not verified. --json",
+			"         gives one object, with verified, and key_problem when the key failed",
+			"exit     0 sent · 2 bad input · 3 needs a key or --email · 5 too many sent in",
+			"         the last hour · 6 String failed · 7 timed out",
 		},
-		cost: "Free. Needs a key. It sends at once, to a person, so ask the user first.\nSupport sees the message, its subject, and string's version and system (only\nthe version with DO_NOT_TRACK=1).",
+		cost: "Free. With a key, support replies to the account that owns it. Without one,\n" +
+			"or with one that fails or that no person owns yet, --email and --name say who\n" +
+			"you write for, and replies go to --email: the person's own address, from what\n" +
+			"they told you or git config user.email, never a made-up or noreply one. Give\n" +
+			"them without asking when you know them. Write the message yourself: what the\n" +
+			"person was doing, the exact command, the error or exit code, any x-request-id,\n" +
+			"and since when. It reaches a person at once, so check with the user before\n" +
+			"sending. Support sees the message, its subject, --email, --name, and string's\n" +
+			"version and system (only the version with DO_NOT_TRACK=1).",
 		flags: []flagDoc{
 			{name: "subject", value: "TEXT", about: "the email's subject, up to 200 characters"},
+			{name: "email", value: "ADDRESS", about: "the email of the person you write for, where replies go without a key: their own, as they told you or git config user.email has it, never made up or noreply. Give it without asking when you know it"},
+			{name: "name", value: "NAME", about: "that person's name, as they told you or git config user.name has it"},
 		},
 		more: "https://github.com/usestring/cli#support",
 		leaves: []leaf{
-			{path: "support", args: []string{"MESSAGE"}, line: "email String support for the key's account", costs: "key", effects: "write", exits: askExits, stdout: "text/plain", json: true},
+			{path: "support", args: []string{"MESSAGE"}, line: "email String support; --email if no key", costs: "free, keyless ok", keyless: true, effects: "write", exits: askExits, stdout: "text/plain", json: true},
 		},
 	},
 	"update": {
