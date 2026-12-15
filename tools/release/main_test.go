@@ -581,7 +581,7 @@ func TestFormulaInstallsTheArchiveForEachSystemAndCPU(t *testing.T) {
 	for _, p := range platforms {
 		if p.goos != "windows" {
 			name := "string_" + p.goos + "_" + p.goarch + p.ext
-			want[p.goos+"_"+p.goarch] = "https://github.com/usestring/cli/releases/download/v0.3.0/" + name + " " + sum(name)
+			want[p.goos+"_"+p.goarch] = "https://cli.usestring.ai/v0.3.0/" + name + " " + sum(name)
 		}
 	}
 	if !maps.Equal(found, want) {
@@ -592,9 +592,9 @@ func TestFormulaInstallsTheArchiveForEachSystemAndCPU(t *testing.T) {
 	}
 }
 
-// Homebrew before 6.0.14 reads a version from the archive's name, which gives
-// 64, so the formula names its version on a line of its own, and that is the
-// version of each archive it installs.
+// Homebrew reads a version from the archive's name, which gives 64, so the
+// formula names its version on a line of its own, and that is the version of
+// each archive it installs.
 func TestFormulaNamesTheVersionOfTheArchivesItInstalls(t *testing.T) {
 	for _, version := range []string{"0.3.0", "12.4.17"} {
 		got := runTool(t, nil, nil, "formula", releaseDir(t), version)
@@ -610,7 +610,7 @@ func TestFormulaNamesTheVersionOfTheArchivesItInstalls(t *testing.T) {
 			t.Errorf("the formula for %s has the urls %q, want one for each of its 4 archives", version, urls)
 		}
 		for _, url := range urls {
-			if !strings.HasPrefix(url[1], "https://github.com/usestring/cli/releases/download/v"+version+"/") {
+			if !strings.HasPrefix(url[1], "https://cli.usestring.ai/v"+version+"/") {
 				t.Errorf("the formula for %s installs %s", version, url[1])
 			}
 		}
@@ -637,7 +637,7 @@ func TestScoopManifestInstallsTheWindowsArchiveForEachCPU(t *testing.T) {
 	if err := json.Unmarshal([]byte(got.stdout), &m); err != nil {
 		t.Fatal(err)
 	}
-	base := "https://github.com/usestring/cli/releases/download/"
+	base := "https://cli.usestring.ai/"
 	for arch, name := range map[string]string{"64bit": "string_windows_amd64.zip", "arm64": "string_windows_arm64.zip"} {
 		if a := m.Architecture[arch]; a.URL != base+"v0.3.0/"+name || a.Hash != sum(name) {
 			t.Errorf("%s installs %+v, want %s with its SHA-256", arch, a, name)
@@ -797,7 +797,7 @@ func architecture(m map[string]any, name string) map[string]any {
 func TestInstallsGivesTheVersionThenEachArchiveWithItsChecksum(t *testing.T) {
 	files := written(t)
 	line := func(name string) string {
-		return "https://github.com/usestring/cli/releases/download/v0.3.0/" + name + " " + sum(name) + "\n"
+		return "https://cli.usestring.ai/v0.3.0/" + name + " " + sum(name) + "\n"
 	}
 	// In the order of their URLs, which is not the order the formula has.
 	for name, want := range map[string]string{
@@ -817,7 +817,7 @@ func TestInstallsChangesWithWhatAFileInstallsAndWithNothingElse(t *testing.T) {
 	files := written(t)
 	formula, manifest := files["string.rb"], files["string.json"]
 	replace := func(text string, oldnew ...string) string { return strings.NewReplacer(oldnew...).Replace(text) }
-	base := "https://github.com/usestring/cli/releases/download/"
+	base := "https://cli.usestring.ai/"
 	darwinArm, darwinIntel := sum("string_darwin_arm64.tar.gz"), sum("string_darwin_amd64.tar.gz")
 	macos, linux, install := strings.Index(formula, "  on_macos do\n"), strings.Index(formula, "  on_linux do\n"), strings.Index(formula, "  def install\n")
 	if macos < 0 || macos > linux || linux > install {
@@ -834,7 +834,7 @@ func TestInstallsChangesWithWhatAFileInstallsAndWithNothingElse(t *testing.T) {
 		"a formula with two checksums swapped":                 {"string.rb", replace(formula, darwinArm, darwinIntel, darwinIntel, darwinArm), false},
 		"a formula with an archive left out":                   {"string.rb", dropLine(dropLine(formula, "string_linux_arm64.tar.gz"), sum("string_linux_arm64.tar.gz")), false},
 		"a formula with an archive more":                       {"string.rb", formula[:install] + resource + formula[install:], false},
-		"a formula with a url on another host":                 {"string.rb", replace(formula, base+"v0.3.0/string_linux_amd64", "https://cli.usestring.ai/v0.3.0/string_linux_amd64"), false},
+		"a formula with a url on another host":                 {"string.rb", replace(formula, base+"v0.3.0/string_linux_amd64", "https://github.com/usestring/cli/releases/download/v0.3.0/string_linux_amd64"), false},
 		"a formula with a url of another version":              {"string.rb", replace(formula, base+"v0.3.0/string_linux_amd64", base+"v0.2.1/string_linux_amd64"), false},
 		"a formula naming another version":                     {"string.rb", replace(formula, `version "0.3.0"`, `version "0.3.1"`), false},
 		"a manifest written another way, with another description, bin and autoupdate": {"string.json", scoopWith(t, manifest, func(m map[string]any) {
@@ -851,7 +851,7 @@ func TestInstallsChangesWithWhatAFileInstallsAndWithNothingElse(t *testing.T) {
 			m["architecture"].(map[string]any)["32bit"] = map[string]any{"url": base + "v0.3.0/string_windows_386.zip", "hash": strings.Repeat("1", 64)}
 		}), false},
 		"a manifest with a url on another host": {"string.json", scoopWith(t, manifest, func(m map[string]any) {
-			architecture(m, "64bit")["url"] = "https://cli.usestring.ai/v0.3.0/string_windows_amd64.zip"
+			architecture(m, "64bit")["url"] = "https://github.com/usestring/cli/releases/download/v0.3.0/string_windows_amd64.zip"
 		}), false},
 		"a manifest with a url of another version": {"string.json", scoopWith(t, manifest, func(m map[string]any) {
 			architecture(m, "64bit")["url"] = base + "v0.2.1/string_windows_amd64.zip"
@@ -878,7 +878,7 @@ func TestInstallsChangesWithWhatAFileInstallsAndWithNothingElse(t *testing.T) {
 func TestInstallsRefusesWhatItCannotRead(t *testing.T) {
 	files := written(t)
 	formula, manifest := files["string.rb"], files["string.json"]
-	url := `      url "https://github.com/usestring/cli/releases/download/v0.3.0/string_linux_amd64.tar.gz"` + "\n"
+	url := `      url "https://cli.usestring.ai/v0.3.0/string_linux_amd64.tar.gz"` + "\n"
 	sha := `      sha256 "` + sum("string_linux_amd64.tar.gz") + `"` + "\n"
 	if !strings.Contains(formula, url+sha) {
 		t.Fatalf("the formula has no\n%s", url+sha)

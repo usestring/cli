@@ -7,28 +7,28 @@ class String < Formula
   license "MIT"
 
   livecheck do
-    url :stable
+    url :homepage
     regex(/^v?(\d+(?:\.\d+)+)$/i)
   end
 
   on_macos do
     on_arm do
-      url "https://github.com/usestring/cli/releases/download/v0.3.0/string_darwin_arm64.tar.gz"
+      url "https://cli.usestring.ai/v0.3.0/string_darwin_arm64.tar.gz"
       sha256 "519c5d8ffa031c4aab4f3c57791161b60358a1b53c266e9cdac6ffe1710e653c"
     end
     on_intel do
-      url "https://github.com/usestring/cli/releases/download/v0.3.0/string_darwin_amd64.tar.gz"
+      url "https://cli.usestring.ai/v0.3.0/string_darwin_amd64.tar.gz"
       sha256 "0c1d43412b76e597b41763b066bda72cd457e26c0169a542a7abaebf2f5ed250"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/usestring/cli/releases/download/v0.3.0/string_linux_arm64.tar.gz"
+      url "https://cli.usestring.ai/v0.3.0/string_linux_arm64.tar.gz"
       sha256 "bb20183cb2823473103f48c623fd5875260d491f74f5a9f09822075812b9e007"
     end
     on_intel do
-      url "https://github.com/usestring/cli/releases/download/v0.3.0/string_linux_amd64.tar.gz"
+      url "https://cli.usestring.ai/v0.3.0/string_linux_amd64.tar.gz"
       sha256 "15833ebb4e50e3f5b98686b75e6f487836150eae2805f292c5c849a5f2beadcf"
     end
   end

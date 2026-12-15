@@ -6,11 +6,11 @@
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/usestring/cli/releases/download/v0.3.2/string_windows_amd64.zip",
+            "url": "https://cli.usestring.ai/v0.3.2/string_windows_amd64.zip",
             "hash": "28ce03d27d61008404d623ab1e8fe9ff20ff390fd6dc1cb0d1dc324e7f98c029"
         },
         "arm64": {
-            "url": "https://github.com/usestring/cli/releases/download/v0.3.2/string_windows_arm64.zip",
+            "url": "https://cli.usestring.ai/v0.3.2/string_windows_arm64.zip",
             "hash": "17973caccb8218747b9bff46b54a6a0cf34bae0755da473d6b346c2430b13d7e"
         }
     },
@@ -19,10 +19,10 @@
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/usestring/cli/releases/download/v$version/string_windows_amd64.zip"
+                "url": "https://cli.usestring.ai/v$version/string_windows_amd64.zip"
             },
             "arm64": {
-                "url": "https://github.com/usestring/cli/releases/download/v$version/string_windows_arm64.zip"
+                "url": "https://cli.usestring.ai/v$version/string_windows_arm64.zip"
             }
         },
         "hash": {

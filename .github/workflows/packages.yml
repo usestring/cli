@@ -54,16 +54,12 @@ jobs:
             exit 1
           fi
           tools/release/homebrew.sh "$GITHUB_WORKSPACE" "$(git rev-parse HEAD)" "$version"
-      # Homebrew 6.0.14 and later read the version from the release's URL too
-      # and call the formula's version line redundant, which audit reports
-      # under audit_version. The line is there for earlier ones, which read 64
-      # from arm64 or amd64 in the archive's name.
       - name: Check the formula as Homebrew does
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
-          brew audit --strict --online --os=all --arch=all --except=version usestring/cli/string
+          brew audit --strict --online --os=all --arch=all usestring/cli/string
           brew style usestring/cli/string
 
   scoop:
