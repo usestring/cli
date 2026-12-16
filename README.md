@@ -316,16 +316,21 @@ Ctrl-C prints what it leaves behind: a crawl or a sign-in that keeps going, with
 
 ## Support
 
-`string support` emails String support at once, for the account that owns the key in use. It's meant for an agent that hits a problem it can't fix, or whose user asks it to tell String something:
+`string support` emails String support at once. It's meant for an agent that hits a problem it can't fix, or whose user asks it to tell String something. The agent writes the message itself from what it knows: what the person was doing, the exact command, the error or exit code, any `x-request-id`, and since when. It never includes a key.
 
 ```bash
 string support "Every fetch of example.com has exited 6 since 09:00 UTC"
 string support - --subject "Crawl stuck" < notes.txt   # the message from stdin
+string support "string login keeps exiting 3" --email ADDRESS --name NAME   # not signed in
 ```
 
-It prints where the message went and where replies go, which is the email of the account that owns the key. The message starts by saying that an agent sent it through the String CLI for that account. String chooses both addresses, and nothing on the command line can change them. Along with the message and its `--subject`, support sees the account, its organization, and the version and system of `string`. With `DO_NOT_TRACK=1`, only the version goes. `--json` prints `sent`, `to`, `reply_to`, `subject` and `organization` as one object.
+With a key, the request comes from the account that owns the key, and replies go to that account's email. String chooses the address, and nothing on the command line changes it.
 
-It needs a key. A refused key exits 3 and says to run `string login`. A trial key nobody has claimed also exits 3, because support would have no one to reply to: a person claims it first with `string trial claim`. An organization can send five requests an hour, and the sixth exits 5 with `Retry-After`. A message can be up to 10,000 characters and a subject up to 200.
+Without a key, `--email` and `--name` say who the request is for, and replies go to `--email`. String hasn't verified that address, and the email to support says so. `--email` also gets a request through when the key belongs to an agent trial nobody has claimed, or when String refuses the key or it has expired; the output then says what was wrong with the key. An agent fills in `--email` and `--name` from what it already knows about the person, such as what they told it or `git config user.email` and `user.name`, without asking. It must be the person's own address, never a made-up or `noreply` one. When the key's account has an email, String ignores both.
+
+It prints where the request went and where replies go, a line when the address came from `--email`, and another when the key wasn't valid. Along with the message and its `--subject`, support sees `--email` and `--name`, the account and its organization when there is one, and the version and system of `string`. With `DO_NOT_TRACK=1`, only the version goes. `--json` prints String's answer as one object: `sent`, `to`, `reply_to`, `subject`, `verified`, `organization` (`null` without a key), and `key_problem` (`invalid_api_key` or `key_expired`) when the key wasn't valid.
+
+With no key and no `--email`, it exits 3 and sends nothing; its next steps are `--email` and `--name`, or `string login`. A refused key, or a trial key nobody has claimed, also exits 3 without `--email`. With a key, an organization can send five requests an hour. Without one, String takes three an hour from one IP address and three for one email address. The next one exits 5 with `Retry-After`. A message can be up to 10,000 characters and a subject up to 200.
 
 ## Updating
 

@@ -216,9 +216,10 @@ type (
 		Fields  []flagSchema `json:"fields"`
 	}
 	argSchema struct {
-		Name     string `json:"name"`
-		Type     string `json:"type"`
-		Optional bool   `json:"optional,omitempty"`
+		Name        string `json:"name"`
+		Type        string `json:"type"`
+		Optional    bool   `json:"optional,omitempty"`
+		Description string `json:"description,omitempty"`
 	}
 	// flagSchema is a flag. Its value is what follows it, such as N or FILE,
 	// or =false for a switch that is on unless turned off.
@@ -323,6 +324,12 @@ func (l leaf) fieldSet() string {
 // argTypes name the type of each argument in help --json.
 var argTypes = map[string]string{"URL": "url"}
 
+// argDocs say what to give for an argument whose name doesn't say it all, by
+// the command's path and the argument's name.
+var argDocs = map[string]string{
+	"support MESSAGE": "write it yourself from what you know: what the person was doing, the exact command, the error or exit code, any x-request-id, and since when; never a key",
+}
+
 // uncommented is a usage line or an example without the note after it, which
 // starts three spaces on.
 func uncommented(line string) string {
@@ -389,7 +396,7 @@ func schemaOf(l leaf) commandSchema {
 	}
 	for _, arg := range l.args {
 		name := strings.Trim(arg, "[]")
-		described.Args = append(described.Args, argSchema{Name: strings.ToLower(name), Type: cmp.Or(argTypes[name], "string"), Optional: strings.HasPrefix(arg, "[")})
+		described.Args = append(described.Args, argSchema{Name: strings.ToLower(name), Type: cmp.Or(argTypes[name], "string"), Optional: strings.HasPrefix(arg, "["), Description: argDocs[l.path+" "+name]})
 	}
 	for _, f := range page.flags {
 		global := slices.ContainsFunc(globalFlagDocs, func(g flagDoc) bool { return g.name == f.name })
