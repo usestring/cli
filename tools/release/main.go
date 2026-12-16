@@ -478,9 +478,10 @@ func archiveName(goos, goarch string) string {
 }
 
 // packaged is a release as the formula and the Scoop manifest name it: its
-// version, and the SHA-256 of each archive. Both point at the GitHub
-// release's archives, from which Homebrew's livecheck and Scoop's checkver
-// and autoupdate find a later release.
+// version, and the SHA-256 of each archive. Both download the archives from
+// the download host, as the install scripts do, so the host counts Homebrew's
+// and Scoop's downloads too. Homebrew's livecheck and Scoop's checkver look
+// for a later release in the GitHub repository each names as its homepage.
 type packaged struct {
 	version string
 	sums    map[string]string
@@ -491,7 +492,7 @@ func (p packaged) Version() string {
 }
 
 func (p packaged) URL(goos, goarch string) string {
-	return "https://github.com/usestring/cli/releases/download/v" + p.version + "/" + archiveName(goos, goarch)
+	return "https://cli.usestring.ai/v" + p.version + "/" + archiveName(goos, goarch)
 }
 
 func (p packaged) SHA256(goos, goarch string) string {
@@ -526,10 +527,11 @@ func readPackaged(dir, versionText string) (packaged, error) {
 	return packaged{version: v.String(), sums: sums}, nil
 }
 
-// formulaTemplate names the version itself: Homebrew before 6.0.14 reads one
-// from the archive's name, which gives 64, from arm64 or amd64. Later ones
-// read it from the release's URL and call the line redundant, so brew audit
-// runs with --except=version.
+// formulaTemplate names the version itself: Homebrew reads one from the path
+// of a GitHub release's URL only, and from any other URL reads it from the
+// archive's name, which gives 64, from arm64 or amd64. Its livecheck reads
+// the version tags at its homepage, the GitHub repository, as the download
+// host has no list of them.
 var formulaTemplate = template.Must(template.New("formula").Parse(`# The release workflow writes this file with tools/release for each release
 # and commits it to main, so a change to it belongs in tools/release.
 class String < Formula
@@ -539,7 +541,7 @@ class String < Formula
   license "MIT"
 
   livecheck do
-    url :stable
+    url :homepage
     regex(/^v?(\d+(?:\.\d+)+)$/i)
   end
 

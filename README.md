@@ -169,6 +169,8 @@ Authorization: Bearer 5f3a91c2…
 Content-Type: application/json
 User-Agent: string-cli/VERSION (darwin/arm64)
 X-String-Cli-Mode: interactive
+X-String-Command: request
+X-String-Install-Id: UUID
 
 {"body":"{\"sku\":\"A1\"}","format":"json","method":"POST","url":"https://api.example.com/orders"}
 ```
@@ -368,8 +370,10 @@ Each request to String's API, portal and sign-in service says how `string` runs:
 | `X-String-CLI-Mode` | `interactive` for a person at a terminal, `agent`, `non-interactive` or `ci` |
 | `X-String-Agent` | the agent's name, such as `claude-code`, only under an agent |
 | `X-String-Agent-Raw` | `AI_AGENT` as the agent set it, such as `claude-code_2-1-322_agent`, when that is how `string` found the agent |
+| `X-String-Command` | the command, such as `fetch` or `sitemap submit`, and never what follows it; not to the sign-in service |
+| `X-String-Install-Id` | a random id that `string` makes once and keeps in `install-id` beside the saved key; not to the sign-in service |
 
-String uses them to tell people, scripts, CI and each agent apart in its own request logs. `string` sends nothing else about where it runs, and no events of its own. With `DO_NOT_TRACK=1`, requests carry only `string-cli/<version>` and none of the `X-String` headers. The download host gets only the `User-Agent`, as [Updating](#updating) describes.
+String uses them to tell people, scripts, CI and each agent apart in its own request logs, and the install id and the command to count the installs in use and the commands they run. The install id is random and made from nothing about you or the machine; delete `install-id` and `string` makes a new one. A sign-in sends it to the portal with the request for the new key, so String can tell which install signed in. `string` sends nothing else about where it runs, and no events of its own. With `DO_NOT_TRACK=1`, requests carry only `string-cli/<version>` and none of the `X-String` headers, and `string` makes no install id. The download host gets only the `User-Agent`, as [Updating](#updating) describes.
 
 ## Agent skills
 

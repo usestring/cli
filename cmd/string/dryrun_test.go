@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,12 +23,24 @@ func dryRunAt(t *testing.T, vars map[string]string, exec execCtx, list ...string
 	return dryRunPriced(t, releasePriceList, vars, exec, list...)
 }
 
+// dryRunInstallID is the install id kept in the home that dryRunPriced
+// makes.
+const dryRunInstallID = "5f0c3a9e-8b1d-4e2a-9c7f-1a2b3c4d5e6f"
+
 // dryRunPriced is dryRunAt where String's price list is prices, and an empty
-// prices doesn't answer.
+// prices doesn't answer. Without a HOME in vars, it runs in a new one that
+// keeps dryRunInstallID.
 func dryRunPriced(t *testing.T, prices string, vars map[string]string, exec execCtx, list ...string) result {
 	t.Helper()
 	if vars["HOME"] == "" {
 		vars["HOME"] = t.TempDir()
+		config := filepath.Join(vars["HOME"], ".config", "string")
+		if err := os.MkdirAll(config, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(config, "install-id"), []byte(dryRunInstallID+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var stdout, stderr bytes.Buffer
 	status := run(list, runtime{env: envOf(vars), client: &http.Client{Transport: priceListOnly{t, prices}}, stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, exec: exec, now: func() time.Time { return dryRunNow }})
@@ -60,7 +73,7 @@ func (p priceListOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestADryRunPrintsTheRequestItWouldSendAndSendsNothing(t *testing.T) {
 	const fetchCost = "# Cost: up to $0.0048 for the fetch, at Starter rates; it depends on how String fetches the page, and is less on higher plans.\n"
 	const searchCost = "# Cost: up to $0.0012 a page of about ten results, at Starter rates; less on higher plans.\n"
-	sent := func(exec execCtx, path string) string {
+	sent := func(exec execCtx, path, command string) string {
 		mode := "non-interactive"
 		if exec.agent != "" {
 			mode = "agent"
@@ -72,7 +85,8 @@ func TestADryRunPrintsTheRequestItWouldSendAndSendsNothing(t *testing.T) {
 		if exec.agent != "" {
 			headers += "X-String-Agent: " + exec.agent + "\nX-String-Agent-Raw: " + exec.agentRaw + "\n"
 		}
-		return "POST https://request.usestring.ai/v1/" + path + "\n" + headers + "X-String-Cli-Mode: " + mode + "\n\n"
+		headers += "X-String-Cli-Mode: " + mode + "\nX-String-Command: " + command + "\nX-String-Install-Id: " + dryRunInstallID + "\n"
+		return "POST https://request.usestring.ai/v1/" + path + "\n" + headers + "\n"
 	}
 	agent := execCtx{agent: "claude-code", agentRaw: "claude-code_2-1-322_agent"}
 	input := filepath.Join(t.TempDir(), "crawl.json")
@@ -86,27 +100,27 @@ func TestADryRunPrintsTheRequestItWouldSendAndSendsNothing(t *testing.T) {
 		want  string
 	}{
 		{"a fetch", execCtx{}, []string{"fetch", "https://example.com", "--executeJS", "--dry-run"},
-			fetchCost + sent(execCtx{}, "fetch") + `{"executeJS":true,"format":"markdown","method":"GET","url":"https://example.com/"}` + "\n"},
+			fetchCost + sent(execCtx{}, "fetch", "fetch") + `{"executeJS":true,"format":"markdown","method":"GET","url":"https://example.com/"}` + "\n"},
 		{"a fetch under an agent", agent, []string{"https://example.com", "--dry-run"},
-			fetchCost + sent(agent, "fetch") + `{"format":"markdown","method":"GET","url":"https://example.com/"}` + "\n"},
+			fetchCost + sent(agent, "fetch", "fetch") + `{"format":"markdown","method":"GET","url":"https://example.com/"}` + "\n"},
 		{"a fetch under DO_NOT_TRACK", execCtx{doNotTrack: true}, []string{"fetch", "https://example.com", "--dry-run"},
-			fetchCost + sent(execCtx{doNotTrack: true}, "fetch") + `{"format":"markdown","method":"GET","url":"https://example.com/"}` + "\n"},
+			fetchCost + sent(execCtx{doNotTrack: true}, "fetch", "fetch") + `{"format":"markdown","method":"GET","url":"https://example.com/"}` + "\n"},
 		{"a fetch into a schema", execCtx{}, []string{"fetch", "https://example.com", "--jsonSchema", `{"type":"object"}`, "--dry-run"},
-			strings.TrimSuffix(fetchCost, ".\n") + ", and jsonSchema adds a fee that grows with the page and the schema.\n" + sent(execCtx{}, "fetch") + `{"format":"json","jsonSchema":{"type":"object"},"method":"GET","url":"https://example.com/"}` + "\n"},
+			strings.TrimSuffix(fetchCost, ".\n") + ", and jsonSchema adds a fee that grows with the page and the schema.\n" + sent(execCtx{}, "fetch", "fetch") + `{"format":"json","jsonSchema":{"type":"object"},"method":"GET","url":"https://example.com/"}` + "\n"},
 		{"a request", execCtx{}, []string{"request", "POST", "https://api.example.com/orders", "--body", `{"sku":"A1"}`, "--dry-run"},
-			fetchCost + sent(execCtx{}, "fetch") + `{"body":"{\"sku\":\"A1\"}","format":"json","method":"POST","url":"https://api.example.com/orders"}` + "\n"},
+			fetchCost + sent(execCtx{}, "fetch", "request") + `{"body":"{\"sku\":\"A1\"}","format":"json","method":"POST","url":"https://api.example.com/orders"}` + "\n"},
 		{"a search", execCtx{}, []string{"search", "coffee", "--dry-run"},
-			searchCost + sent(execCtx{}, "search") + `{"query":"coffee"}` + "\n"},
+			searchCost + sent(execCtx{}, "search", "search") + `{"query":"coffee"}` + "\n"},
 		{"a search with the AI Overview", execCtx{}, []string{"search", "coffee", "--aiOverview", "--dry-run"},
-			strings.Replace(searchCost, "$0.0012", "$0.0024", 1) + sent(execCtx{}, "search") + `{"aiOverview":true,"query":"coffee"}` + "\n"},
+			strings.Replace(searchCost, "$0.0012", "$0.0024", 1) + sent(execCtx{}, "search", "search") + `{"aiOverview":true,"query":"coffee"}` + "\n"},
 		{"a quote", execCtx{}, []string{"sitemap", "submit", "https://example.com", "--dry-run"},
-			"# Cost: nothing to submit, which gets the quote for 10 pages (the default maxPages) at String's rate per page; nothing is crawled or charged until the quote is approved.\n" + sent(execCtx{}, "sitemap") + `{"url":"https://example.com/"}` + "\n"},
+			"# Cost: nothing to submit, which gets the quote for 10 pages (the default maxPages) at String's rate per page; nothing is crawled or charged until the quote is approved.\n" + sent(execCtx{}, "sitemap", "sitemap submit") + `{"url":"https://example.com/"}` + "\n"},
 		{"a quote for pages from --input", execCtx{}, []string{"sitemap", "submit", "https://example.com", "--input", input, "--dry-run"},
-			"# Cost: nothing to submit, which gets the quote for 30 pages (maxPages) at String's rate per page; nothing is crawled or charged until the quote is approved.\n" + sent(execCtx{}, "sitemap") + `{"maxPages":30,"url":"https://example.com/"}` + "\n"},
+			"# Cost: nothing to submit, which gets the quote for 30 pages (maxPages) at String's rate per page; nothing is crawled or charged until the quote is approved.\n" + sent(execCtx{}, "sitemap", "sitemap submit") + `{"maxPages":30,"url":"https://example.com/"}` + "\n"},
 		{"a crawl approved at once", execCtx{}, []string{"sitemap", "submit", "https://example.com", "--maxPages", "200", "--approve", "--wait", "--dry-run"},
-			"# Cost: the quote for 200 pages (maxPages) at String's rate per page, which --approve accepts at once; the crawl never costs more than the quote.\n" + sent(execCtx{}, "sitemap") + `{"maxPages":200,"url":"https://example.com/"}` + "\n"},
+			"# Cost: the quote for 200 pages (maxPages) at String's rate per page, which --approve accepts at once; the crawl never costs more than the quote.\n" + sent(execCtx{}, "sitemap", "sitemap submit") + `{"maxPages":200,"url":"https://example.com/"}` + "\n"},
 		{"a crawl with a budget and the sitemap", execCtx{}, []string{"sitemap", "submit", "https://example.com", "--maxPages", "200", "--useSitemap", "--budgetUsd", "5", "--approve", "--dry-run"},
-			"# Cost: the quote for 201 pages (maxPages, plus 1 for useSitemap) at String's rate per page, which --approve accepts at once; the crawl never costs more than budgetUsd, $5.\n" + sent(execCtx{}, "sitemap") + `{"budgetUsd":5,"maxPages":200,"url":"https://example.com/","useSitemap":true}` + "\n"},
+			"# Cost: the quote for 201 pages (maxPages, plus 1 for useSitemap) at String's rate per page, which --approve accepts at once; the crawl never costs more than budgetUsd, $5.\n" + sent(execCtx{}, "sitemap", "sitemap submit") + `{"budgetUsd":5,"maxPages":200,"url":"https://example.com/","useSitemap":true}` + "\n"},
 	} {
 		got := dryRunAt(t, map[string]string{"STRING_API_KEY": "test-key-abcdefghijkl"}, c.exec, c.list...)
 		if want := "# A dry run: string sent nothing.\n" + c.want; got.status != 0 || got.output != want || got.errors != "" {
@@ -117,7 +131,7 @@ func TestADryRunPrintsTheRequestItWouldSendAndSendsNothing(t *testing.T) {
 	// --json gives the same as one object, and the API's address is the one
 	// the request would go to.
 	got := dryRunAt(t, map[string]string{"STRING_API_KEY": "test-key-abcdefghijkl", "STRING_API_BASE_URL": "https://api.example.test/v1"}, agent, "search", "coffee", "--dry-run", "--json")
-	want := `{"dry_run":{"request":{"method":"POST","url":"https://api.example.test/v1/search","headers":{"Authorization":"Bearer test-ke…","Content-Type":"application/json","User-Agent":"` + userAgent(agent) + `","X-String-Agent":"claude-code","X-String-Agent-Raw":"claude-code_2-1-322_agent","X-String-Cli-Mode":"agent"},"body":{"query":"coffee"}},"cost":"up to $0.0012 a page of about ten results, at Starter rates; less on higher plans"}}` + "\n"
+	want := `{"dry_run":{"request":{"method":"POST","url":"https://api.example.test/v1/search","headers":{"Authorization":"Bearer test-ke…","Content-Type":"application/json","User-Agent":"` + userAgent(agent) + `","X-String-Agent":"claude-code","X-String-Agent-Raw":"claude-code_2-1-322_agent","X-String-Cli-Mode":"agent","X-String-Command":"search","X-String-Install-Id":"` + dryRunInstallID + `"},"body":{"query":"coffee"}},"cost":"up to $0.0012 a page of about ten results, at Starter rates; less on higher plans"}}` + "\n"
 	if got.status != 0 || got.output != want || got.errors != "" {
 		t.Errorf("--json: exit %d, stderr %q, stdout:\n%s\nwant:\n%s", got.status, got.errors, got.output, want)
 	}
@@ -326,7 +340,7 @@ func TestADryRunOfAnIntegrationChecksTheInputAndSendsOnlyTheManifestRead(t *test
 	} {
 		asked = nil
 		got := invoke(t, append(append([]string{"integrations", "run", "yelp"}, c.list...), "--dry-run"), base, "test-key-abcdefghijkl")
-		want := "# A dry run: string sent nothing.\n# Cost: " + c.cost + ".\nPOST " + base + "/integrations/yelp/" + c.list[0] + "\nAuthorization: Bearer test-ke…\nContent-Type: application/json\nUser-Agent: " + userAgent(execCtx{}) + "\nX-String-Cli-Mode: non-interactive\n\n" + c.body + "\n"
+		want := "# A dry run: string sent nothing.\n# Cost: " + c.cost + ".\nPOST " + base + "/integrations/yelp/" + c.list[0] + "\nAuthorization: Bearer test-ke…\nContent-Type: application/json\nUser-Agent: " + userAgent(execCtx{}) + "\nX-String-Cli-Mode: non-interactive\nX-String-Command: integrations run\n\n" + c.body + "\n"
 		if got.status != 0 || got.output != want || got.errors != "" || strings.Join(asked, ",") != "GET /v1/integrations/yelp" {
 			t.Errorf("%v: exit %d, stderr %q, asked %v, stdout:\n%s\nwant:\n%s", c.list, got.status, got.errors, asked, got.output, want)
 		}

@@ -82,7 +82,9 @@ func TestCtrlCEndsStringAsAnInterruptedProgram(t *testing.T) {
 			}
 		})
 		helper := exec.Command(test, "-test.run=^TestInterruptHelperProcess$")
-		helper.Env = append(os.Environ(), interruptHelperEnv+"="+c.words, "HOME="+t.TempDir(), "STRING_API_KEY=test-key", "STRING_API_BASE_URL="+base, "STRING_AGENT=human")
+		// The install id the request makes goes in the throwaway home, not
+		// in the config directory of whoever runs the tests.
+		helper.Env = append(os.Environ(), interruptHelperEnv+"="+c.words, "HOME="+t.TempDir(), "XDG_CONFIG_HOME=", "STRING_API_KEY=test-key", "STRING_API_BASE_URL="+base, "STRING_AGENT=human")
 		var stderr bytes.Buffer
 		helper.Stderr = &stderr
 		if err := helper.Start(); err != nil {
