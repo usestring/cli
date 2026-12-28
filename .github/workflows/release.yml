@@ -453,8 +453,12 @@ jobs:
       # with it.
       - name: Move /stable
         run: |
-          tools/release/host.sh put install.sh install.sh
-          tools/release/host.sh put install.ps1 install.ps1
+          # WHY .sha256: the docs have people check each installer against it before they run it.
+          for script in install.sh install.ps1; do
+            sha256sum "$script" > "$RUNNER_TEMP/$script.sha256"
+            tools/release/host.sh put "$script" "$script"
+            tools/release/host.sh put "$script.sha256" "$RUNNER_TEMP/$script.sha256"
+          done
           printf '%s\n' "$VERSION" > "$RUNNER_TEMP/stable"
           tools/release/host.sh put stable "$RUNNER_TEMP/stable"
 
