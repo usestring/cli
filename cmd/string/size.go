@@ -68,7 +68,8 @@ const outlineAtMost = 20
 
 // outline lists a Markdown page's headings of the first three levels, each
 // after the line it starts on, so a reader can go to one section, as with
-// sed -n. Fenced code is skipped.
+// sed -n. Fenced code is skipped. A heading is the page's own text, so it
+// reaches the terminal as forTerminal leaves it.
 func outline(page string) string {
 	var headings []string
 	more, fenced := 0, false
@@ -85,7 +86,7 @@ func outline(page string) string {
 			more++
 			continue
 		}
-		headings = append(headings, strconv.Itoa(n+1)+" "+strings.TrimSpace(line))
+		headings = append(headings, strconv.Itoa(n+1)+" "+forTerminal(strings.TrimSpace(line)))
 	}
 	if more > 0 {
 		headings = append(headings, fmt.Sprintf("%d more", more))
