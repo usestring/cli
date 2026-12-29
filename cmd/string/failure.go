@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,8 +90,48 @@ const (
 	stepSpend = "spend"
 )
 
-// backticked finds the commands that a next step names in backticks.
-var backticked = regexp.MustCompile("`(string [^`]+)`")
+// quotedCommands are the commands that a next step names in backticks. A
+// backtick inside a quoted or escaped character is part of the command, since
+// commandLine quotes every argument that holds one, so a URL cannot end the
+// command early or add one of its own.
+func quotedCommands(nextStep string) []string {
+	var commands []string
+	for {
+		start := strings.Index(nextStep, "`string ")
+		if start < 0 {
+			return commands
+		}
+		nextStep = nextStep[start+1:]
+		end := closingBacktick(nextStep)
+		if end < 0 {
+			return commands
+		}
+		commands = append(commands, nextStep[:end])
+		nextStep = nextStep[end+1:]
+	}
+}
+
+// closingBacktick is where the first backtick outside quotes is in line, or -1.
+func closingBacktick(line string) int {
+	quote, escaped := rune(0), false
+	for i, r := range line {
+		switch {
+		case escaped:
+			escaped = false
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\\':
+			escaped = true
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '`':
+			return i
+		}
+	}
+	return -1
+}
 
 // nextCommands are the steps out of f: its own, or those its next step names.
 // A command in it is a wait when it resumes something still going, a login
@@ -102,8 +141,8 @@ func (f *failure) nextCommands() []nextCommand {
 		return f.next
 	}
 	steps := []nextCommand{}
-	for _, match := range backticked.FindAllStringSubmatch(f.nextStep, -1) {
-		argv := shellWords(match[1])
+	for _, command := range quotedCommands(f.nextStep) {
+		argv := shellWords(command)
 		kind := stepFix
 		switch {
 		case slices.Contains(argv, "--poll") || slices.Contains(argv, "--wait"):
@@ -113,7 +152,7 @@ func (f *failure) nextCommands() []nextCommand {
 		case len(argv) == 2 && argv[1] == "trial":
 			kind = stepTrial
 		}
-		steps = append(steps, nextCommand{Type: kind, Command: match[1], Argv: argv})
+		steps = append(steps, nextCommand{Type: kind, Command: command, Argv: argv})
 	}
 	switch {
 	case strings.Contains(f.nextStep, "STRING_API_KEY"):
@@ -137,13 +176,18 @@ func (f *failure) retryableOrNot() bool {
 }
 
 // shellWords splits a command line as a shell does for plain words and
-// single- or double-quoted ones.
+// single- or double-quoted ones, and a character escaped with a backslash.
 func shellWords(line string) []string {
 	var words []string
 	var word strings.Builder
-	inWord, quote := false, rune(0)
+	inWord, quote, escaped := false, rune(0), false
 	for _, r := range line {
 		switch {
+		case escaped:
+			word.WriteRune(r)
+			escaped = false
+		case quote == 0 && r == '\\':
+			escaped, inWord = true, true
 		case quote != 0 && r == quote:
 			quote = 0
 		case quote != 0:
