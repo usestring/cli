@@ -1361,7 +1361,7 @@ func releaseKeys(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := regexp.MustCompile(`(?m)^var trustedKeys = "([^"]+)"$`).FindSubmatch(data)
+	found := regexp.MustCompile(`(?m)^var trustedKeys = "([^"]+)"\r?$`).FindSubmatch(data)
 	if found == nil {
 		t.Fatal("internal/release/keys.go sets no trustedKeys")
 	}
