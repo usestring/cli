@@ -16,7 +16,9 @@
 # Releases come from https://cli.usestring.ai, or from the GitHub release when
 # that host fails in any way: without a word when it only lacks the release,
 # and with the reason otherwise. STRING_DOWNLOAD_URL replaces the host, with no
-# fallback, for tests and rehearsals.
+# fallback, for tests and rehearsals. Wherever a release comes from, its
+# manifest.json must carry a signature by a release key written below, and
+# the zip must match the manifest; a release without one is refused.
 #
 # irm | iex runs this in the session that ran it. The parameters' variables
 # have names of their own, and the script block below copies them and removes
@@ -98,33 +100,186 @@ param(
         }
     }
 
-    # Get-Release downloads the zip and checksums.txt from $Base, checks the one
-    # against the other and returns the path of the string.exe it unpacks.
-    function Get-Release([string]$Base) {
-        $archive = Join-Path $tmp $zip
-        $sums = Join-Path $tmp 'checksums.txt'
-        Save-Url "$Base/$zip" $archive 300
-        Save-Url "$Base/checksums.txt" $sums 30
-        $expected = $null
-        foreach ($line in [IO.File]::ReadAllLines($sums)) {
-            $fields = -split $line
-            if ($fields.Count -eq 2 -and $fields[1] -ceq $zip) {
-                $expected = $fields[0]
+    # $keys are the public halves of the release signing keys, the same as in
+    # internal/release/keys.go: the primary, which signs each release, and the
+    # offline recovery key. A release is installed only when its manifest.json
+    # is signed by one of them, so a host that serves the archives cannot also
+    # vouch for them.
+    $keys = 'HpinDszqZdtimdM3DWhfw7JmvhSkPoyJyIDDOeT+Kic= O00P8bXslzH25MESmHNyXjA87b5JY9UTYibUsqB2ecU='
+
+    # Neither Windows PowerShell nor PowerShell 7 has Ed25519, so the code
+    # below verifies RFC 8032 signatures with .NET's BigInteger, which both
+    # have.
+    if (-not ('System.Numerics.BigInteger' -as [type])) {
+        Add-Type -AssemblyName System.Numerics
+    }
+    $N = 'System.Numerics.BigInteger' -as [type]
+    $EdP = $N::Subtract($N::Pow(2, 255), 19)
+    $EdQ = $N::Add($N::Pow(2, 252), $N::Parse('27742317777372353535851937790883648493'))
+
+    function Edm($a) {
+        $r = $N::Remainder($a, $EdP)
+        if ($r.Sign -lt 0) { $r = $N::Add($r, $EdP) }
+        return $r
+    }
+    function Edmul($a, $b) { return Edm ($N::Multiply($a, $b)) }
+    function Edinv($a) { return $N::ModPow($a, $N::Subtract($EdP, 2), $EdP) }
+    $EdD = Edmul ($N::Negate(121665)) (Edinv 121666)
+    $EdI = $N::ModPow(2, $N::Divide($N::Subtract($EdP, 1), 4), $EdP)
+
+    # ConvertFrom-LittleEndian reads bytes as an unsigned little-endian number.
+    function ConvertFrom-LittleEndian([byte[]]$Bytes) {
+        $copy = New-Object byte[] ($Bytes.Length + 1)
+        [Array]::Copy($Bytes, $copy, $Bytes.Length)
+        return $N::new($copy)
+    }
+
+    # Get-EdX recovers a point's x from its y and the sign of x, or $null.
+    function Get-EdX($y, [int]$Sign) {
+        if ($N::Compare($y, $EdP) -ge 0) { return $null }
+        $y2 = Edmul $y $y
+        $x2 = Edmul ($N::Subtract($y2, 1)) (Edinv ($N::Add((Edmul $EdD $y2), 1)))
+        if ($x2.IsZero) {
+            if ($Sign -ne 0) { return $null }
+            return $N::Zero
+        }
+        $x = $N::ModPow($x2, $N::Divide($N::Add($EdP, 3), 8), $EdP)
+        if (-not (Edm ($N::Subtract((Edmul $x $x), $x2))).IsZero) { $x = Edmul $x $EdI }
+        if (-not (Edm ($N::Subtract((Edmul $x $x), $x2))).IsZero) { return $null }
+        if ([int](-not $x.IsEven) -ne $Sign) { $x = $N::Subtract($EdP, $x) }
+        return $x
+    }
+
+    # ConvertTo-EdPoint decodes 32 bytes as a point in extended coordinates.
+    function ConvertTo-EdPoint([byte[]]$Bytes) {
+        $copy = [byte[]]$Bytes.Clone()
+        $sign = $copy[31] -shr 7
+        $copy[31] = $copy[31] -band 0x7f
+        $y = ConvertFrom-LittleEndian $copy
+        $x = Get-EdX $y $sign
+        if ($null -eq $x) { return $null }
+        return @($x, $y, $N::One, (Edmul $x $y))
+    }
+
+    function Add-EdPoint($P, $Q) {
+        $a = Edmul ($N::Subtract($P[1], $P[0])) ($N::Subtract($Q[1], $Q[0]))
+        $b = Edmul ($N::Add($P[1], $P[0])) ($N::Add($Q[1], $Q[0]))
+        $c = Edmul (Edmul ($N::Multiply($P[3], 2)) $EdD) $Q[3]
+        $d = Edmul ($N::Multiply($P[2], 2)) $Q[2]
+        $e = $N::Subtract($b, $a)
+        $f = $N::Subtract($d, $c)
+        $g = $N::Add($d, $c)
+        $h = $N::Add($b, $a)
+        return @((Edmul $e $f), (Edmul $g $h), (Edmul $f $g), (Edmul $e $h))
+    }
+
+    # Get-EdMultiple is the point P added to itself n times, n given as
+    # little-endian bytes.
+    function Get-EdMultiple([byte[]]$Scalar, $P) {
+        $R = @($N::Zero, $N::One, $N::One, $N::Zero)
+        for ($i = $Scalar.Length - 1; $i -ge 0; $i--) {
+            for ($bit = 7; $bit -ge 0; $bit--) {
+                $R = Add-EdPoint $R $R
+                if (($Scalar[$i] -shr $bit) -band 1) { $R = Add-EdPoint $R $P }
             }
         }
+        return $R
+    }
+
+    # Test-Ed25519 says whether Signature is Key's over Message.
+    function Test-Ed25519([byte[]]$Key, [byte[]]$Message, [byte[]]$Signature) {
+        if ($Key.Length -ne 32 -or $Signature.Length -ne 64) { return $false }
+        $A = ConvertTo-EdPoint $Key
+        $encodedR = [byte[]]$Signature[0..31]
+        $R = ConvertTo-EdPoint $encodedR
+        if ($null -eq $A -or $null -eq $R) { return $false }
+        $s = [byte[]]$Signature[32..63]
+        if ($N::Compare((ConvertFrom-LittleEndian $s), $EdQ) -ge 0) { return $false }
+        $sha512 = [Security.Cryptography.SHA512]::Create()
+        try {
+            $digest = $sha512.ComputeHash([byte[]]($encodedR + $Key + $Message))
+        } finally {
+            $sha512.Dispose()
+        }
+        $h = $N::Remainder((ConvertFrom-LittleEndian $digest), $EdQ).ToByteArray()
+        $gy = Edmul 4 (Edinv 5)
+        $gx = Get-EdX $gy 0
+        $B = @($gx, $gy, $N::One, (Edmul $gx $gy))
+        $left = Get-EdMultiple $s $B
+        $right = Add-EdPoint $R (Get-EdMultiple $h $A)
+        return (Edm ($N::Subtract($N::Multiply($left[0], $right[2]), $N::Multiply($right[0], $left[2])))).IsZero -and
+            (Edm ($N::Subtract($N::Multiply($left[1], $right[2]), $N::Multiply($right[1], $left[2])))).IsZero
+    }
+
+    # Test-ReleaseSignature says whether a line of the signatures file is a
+    # trusted key's signature over the manifest's exact bytes.
+    function Test-ReleaseSignature([byte[]]$Manifest, [string]$Signatures, [string]$Keys) {
+        foreach ($line in ($Signatures -split "`n")) {
+            $line = $line.Trim()
+            if (-not $line) { continue }
+            try {
+                $signature = [Convert]::FromBase64String($line)
+            } catch {
+                continue
+            }
+            foreach ($key in (-split $Keys)) {
+                if (Test-Ed25519 ([Convert]::FromBase64String($key)) $Manifest $signature) {
+                    return $true
+                }
+            }
+        }
+        return $false
+    }
+
+    # Get-Release downloads the signed manifest.json from $Base and checks its
+    # signature, then downloads the zip, checks it against the manifest and
+    # returns the path of the string.exe it unpacks.
+    function Get-Release([string]$Base) {
+        $archive = Join-Path $tmp $zip
+        $manifestPath = Join-Path $tmp 'manifest.json'
+        $signaturesPath = Join-Path $tmp 'manifest.json.sig'
+        try {
+            Save-Url "$Base/manifest.json" $manifestPath 30
+        } catch {
+            if ($_.Exception.Data['missing']) {
+                throw (New-MissingError "$Base has no signed manifest.json (releases before 0.3.0 have none), so install.ps1 cannot check the release")
+            }
+            throw
+        }
+        try {
+            Save-Url "$Base/manifest.json.sig" $signaturesPath 30
+        } catch {
+            if ($_.Exception.Data['missing']) {
+                throw (New-MissingError "$Base has no manifest.json.sig (releases before 0.3.0 have none), so install.ps1 cannot check the release's signature")
+            }
+            throw
+        }
+        $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+        if (-not (Test-ReleaseSignature $manifestBytes ([IO.File]::ReadAllText($signaturesPath)) $keys)) {
+            throw "$Base/manifest.json is not signed by a String release key, so install.ps1 will not install it"
+        }
+        $manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
+        if ($want -and $manifest.version -cne $want) {
+            throw "$Base/manifest.json is the manifest of $($manifest.version), not $want"
+        }
+        $entry = $manifest.assets.PSObject.Properties["windows_$arch"]
+        if (-not $entry -or $entry.Value.name -cne $zip) {
+            throw "$Base/manifest.json lists no $zip"
+        }
+        Save-Url "$Base/$zip" $archive 300
         # .NET rather than Get-FileHash, which Windows PowerShell loads from a
         # module, and cannot under PowerShell 7: there it finds PowerShell 7's
         # module directories first.
         $sha256 = [Security.Cryptography.SHA256]::Create()
         $stream = [IO.File]::OpenRead($archive)
         try {
-            $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+            $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
         } finally {
             $stream.Dispose()
             $sha256.Dispose()
         }
-        if (-not $expected -or $expected -ne $actual) {
-            throw "$Base/$zip does not match its checksums.txt"
+        if ($entry.Value.sha256 -cne $actual -or [long]$entry.Value.size -ne (Get-Item -LiteralPath $archive).Length) {
+            throw "$Base/$zip does not match its signed manifest.json"
         }
         if (-not ('System.IO.Compression.ZipFile' -as [type])) {
             Add-Type -AssemblyName System.IO.Compression.FileSystem

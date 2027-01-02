@@ -8,11 +8,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +29,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	signing "github.com/usestring/cli/internal/release"
 )
 
 // These make this test binary stand in for string. runningEnv makes it a copy
@@ -255,6 +260,13 @@ func (h *releaseHost) answer(path string, status int) {
 	h.statuses[path] = status
 }
 
+func (h *releaseHost) file(path string) ([]byte, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	body, ok := h.files[path]
+	return body, ok
+}
+
 func (h *releaseHost) drop(path string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -287,8 +299,59 @@ func (h *releaseHost) publish(t *testing.T, v string) {
 }
 
 func (h *releaseHost) publishArchive(v string, archive []byte) {
-	h.put("/v"+v+"/"+archiveName(), archive)
-	h.put("/v"+v+"/checksums.txt", checksums(map[string][]byte{archiveName(): archive, "string_plan9_amd64.tar.gz": []byte("another system's")}))
+	h.putRelease("/v"+v, v, archive)
+}
+
+// putRelease puts release v in dir as the release workflow lays it out: the
+// archive, checksums.txt, and manifest.json with its signature by signingKey.
+func (h *releaseHost) putRelease(dir, v string, archive []byte) {
+	h.put(dir+"/"+archiveName(), archive)
+	h.put(dir+"/checksums.txt", checksums(map[string][]byte{archiveName(): archive, "string_plan9_amd64.tar.gz": []byte("another system's")}))
+	manifest := manifestOf(v, archive)
+	h.put(dir+"/manifest.json", manifest)
+	h.put(dir+"/manifest.json.sig", signatureOf(manifest, signingKey))
+}
+
+// signingKey stands in for the release signing key: the installers the tests
+// run trust its public half in place of the real keys, and otherKey not at all.
+var (
+	signingKey = ed25519.NewKeyFromSeed([]byte("string installer tests: signing!"))
+	otherKey   = ed25519.NewKeyFromSeed([]byte("string installer tests: no trust"))
+)
+
+// manifestOf is the manifest.json the release workflow writes for release v,
+// listing archive as this system's and a stand-in for each other system's.
+func manifestOf(v string, archive []byte) []byte {
+	m := signing.Manifest{Schema: 1, Version: v, Published: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), Assets: map[string]signing.Asset{}}
+	other := []byte("another system's")
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		for _, goarch := range []string{"amd64", "arm64"} {
+			name := "string_" + goos + "_" + goarch + ".tar.gz"
+			if goos == "windows" {
+				name = "string_" + goos + "_" + goarch + ".zip"
+			}
+			m.Assets[signing.Platform(goos, goarch)] = signing.Asset{Name: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(other)), Size: int64(len(other))}
+		}
+	}
+	m.Assets[signing.Platform(runtime.GOOS, runtime.GOARCH)] = signing.Asset{Name: archiveName(), SHA256: fmt.Sprintf("%x", sha256.Sum256(archive)), Size: int64(len(archive))}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	data = append(data, '\n')
+	if _, err := signing.ParseManifest(data); err != nil {
+		panic(err)
+	}
+	return data
+}
+
+// signatureOf is manifest.json.sig for manifest, signed by key.
+func signatureOf(manifest []byte, key ed25519.PrivateKey) []byte {
+	signature, err := signing.Sign(manifest, key.Seed())
+	if err != nil {
+		panic(err)
+	}
+	return []byte(signature + "\n")
 }
 
 func (h *releaseHost) point(v string) { h.put("/stable", []byte(v+"\n")) }
@@ -297,14 +360,12 @@ func (h *releaseHost) point(v string) { h.put("/stable", []byte(v+"\n")) }
 // where it serves the latest release's as well when latest is set.
 func (h *releaseHost) publishOnGitHub(t *testing.T, v string, latest bool) {
 	archive := releaseArchiveOf(t, v)
-	sums := checksums(map[string][]byte{archiveName(): archive})
 	dirs := []string{"/download/v" + v}
 	if latest {
 		dirs = append(dirs, "/latest/download")
 	}
 	for _, dir := range dirs {
-		h.put(dir+"/"+archiveName(), archive)
-		h.put(dir+"/checksums.txt", sums)
+		h.putRelease(dir, v, archive)
 	}
 }
 
@@ -352,7 +413,8 @@ func (m *machine) path(elements ...string) string {
 }
 
 // script is the installer name with this machine's stand-ins in place of the
-// default host and the GitHub releases URL, each quoted exactly once in it.
+// default host, the GitHub releases URL and the release signing keys, each
+// quoted exactly once in it.
 func (m *machine) script(name string) []byte {
 	m.t.Helper()
 	data, err := os.ReadFile(name)
@@ -363,6 +425,7 @@ func (m *machine) script(name string) []byte {
 	for _, swap := range []struct{ real, local string }{
 		{"https://cli.usestring.ai", m.host.url},
 		{"https://github.com/usestring/cli/releases", m.github.url},
+		{releaseKeys(m.t), base64.StdEncoding.EncodeToString(signingKey.Public().(ed25519.PublicKey))},
 	} {
 		found := 0
 		for _, quote := range []string{`"`, `'`} {
@@ -581,7 +644,7 @@ func TestInstallShReplacesARunningCopyWithTheLatestRelease(t *testing.T) {
 	if got := m.leftovers(); len(got) > 0 {
 		t.Errorf("install.sh left %v in the temporary directory", got)
 	}
-	if got, want := m.host.requested(), []string{"/stable", "/v0.3.1/" + archiveName(), "/v0.3.1/checksums.txt"}; !slices.Equal(got, want) {
+	if got, want := m.host.requested(), []string{"/stable", "/v0.3.1/manifest.json", "/v0.3.1/manifest.json.sig", "/v0.3.1/" + archiveName()}; !slices.Equal(got, want) {
 		t.Errorf("requests %v, want %v", got, want)
 	}
 	if exists(m.path(".agents")) || exists(m.path(".claude")) {
@@ -622,7 +685,8 @@ func failures() []struct {
 	setUp        func(m *machine)
 	asked        []string
 } {
-	latest := []string{"/stable", "/v0.3.1/" + archiveName(), "/v0.3.1/checksums.txt"}
+	latest := []string{"/stable", "/v0.3.1/manifest.json", "/v0.3.1/manifest.json.sig", "/v0.3.1/" + archiveName()}
+	signed := latest[:3]
 	return []struct {
 		name, reason string
 		setUp        func(m *machine)
@@ -630,7 +694,7 @@ func failures() []struct {
 	}{
 		// One that unpacks to the right release, so that only the checksum
 		// can stop it.
-		{"an archive that does not match checksums.txt", "does not match its checksums.txt", func(m *machine) {
+		{"an archive that does not match its signed manifest", "does not match its signed manifest.json", func(m *machine) {
 			archive := releaseArchive(m.t, map[string][]byte{exe("string"): release(m.t, "0.3.1"), "README.md": []byte("# changed\n")})
 			m.host.put("/v0.3.1/"+archiveName(), archive)
 		}, latest},
@@ -641,8 +705,38 @@ func failures() []struct {
 		{"a STRING_VERSION that names no release", "names no release", func(m *machine) { m.env["STRING_VERSION"] = "0.3" }, nil},
 		// GitHub's stand-in has 0.3.0 and 0.3.1 only, so a fallback that
 		// should not happen shows in what it is asked.
-		{"a release the host set by STRING_DOWNLOAD_URL lacks", "could not download", func(m *machine) { m.env["STRING_VERSION"] = "0.2.0" }, []string{"/v0.2.0/" + archiveName()}},
+		{"a release the host set by STRING_DOWNLOAD_URL lacks", "has no signed manifest.json", func(m *machine) { m.env["STRING_VERSION"] = "0.2.0" }, []string{"/v0.2.0/manifest.json"}},
+		// What a host that serves the archives could change on its own. Each
+		// keeps checksums.txt in step with the archive it serves.
+		{"an archive replaced along with checksums.txt", "does not match its signed manifest.json", func(m *machine) {
+			m.host.serveTampered(m.t)
+		}, latest},
+		{"a manifest changed after it was signed", "is not signed by a String release key", func(m *machine) {
+			m.host.put("/v0.3.1/manifest.json", manifestOf("0.3.1", m.host.serveTampered(m.t)))
+		}, signed},
+		{"a release with no signature", "has no manifest.json.sig", func(m *machine) {
+			m.host.serveTampered(m.t)
+			m.host.drop("/v0.3.1/manifest.json.sig")
+		}, signed},
+		{"a release signed by a key the installer does not trust", "is not signed by a String release key", func(m *machine) {
+			manifest := manifestOf("0.3.1", m.host.serveTampered(m.t))
+			m.host.put("/v0.3.1/manifest.json", manifest)
+			m.host.put("/v0.3.1/manifest.json.sig", signatureOf(manifest, otherKey))
+		}, signed},
+		{"a signature file with no signature in it", "is not signed by a String release key", func(m *machine) {
+			m.host.put("/v0.3.1/manifest.json.sig", []byte("not a signature\n"))
+		}, signed},
 	}
+}
+
+// serveTampered replaces release 0.3.1's archive with one that unpacks to the
+// same release but is not the archive its manifest lists, and checksums.txt
+// with one that lists it, and returns it.
+func (h *releaseHost) serveTampered(t *testing.T) []byte {
+	archive := releaseArchive(t, map[string][]byte{exe("string"): release(t, "0.3.1"), "README.md": []byte("# changed\n")})
+	h.put("/v0.3.1/"+archiveName(), archive)
+	h.put("/v0.3.1/checksums.txt", checksums(map[string][]byte{archiveName(): archive}))
+	return archive
 }
 
 var ansiEscape = regexp.MustCompile("\x1b\\[[0-9;]*m")
@@ -693,7 +787,9 @@ type choice struct {
 // host only lacks what they ask for, as it does before a release is promoted
 // and while one is rehearsed, they turn to GitHub without a word.
 func choices() []choice {
-	files := func(dir string) []string { return []string{dir + "/" + archiveName(), dir + "/checksums.txt"} }
+	files := func(dir string) []string {
+		return []string{dir + "/manifest.json", dir + "/manifest.json.sig", dir + "/" + archiveName()}
+	}
 	defaults := func(m *machine) { delete(m.env, "STRING_DOWNLOAD_URL") }
 	return []choice{
 		{"the release /stable names", defaults, "0.3.1", false, append([]string{"/stable"}, files("/v0.3.1")...), nil, nil},
@@ -705,17 +801,17 @@ func choices() []choice {
 		{"from GitHub, a release the host lacks", func(m *machine) {
 			defaults(m)
 			m.host.drop("/v0.3.1/" + archiveName())
-		}, "0.3.1", false, []string{"/stable", "/v0.3.1/" + archiveName()}, files("/download/v0.3.1"), nil},
-		{"from GitHub, a release whose checksums.txt the host lacks", func(m *machine) {
-			defaults(m)
-			m.host.drop("/v0.3.1/checksums.txt")
 		}, "0.3.1", false, append([]string{"/stable"}, files("/v0.3.1")...), files("/download/v0.3.1"), nil},
+		{"from GitHub, a release whose signature the host lacks", func(m *machine) {
+			defaults(m)
+			m.host.drop("/v0.3.1/manifest.json.sig")
+		}, "0.3.1", false, []string{"/stable", "/v0.3.1/manifest.json", "/v0.3.1/manifest.json.sig"}, files("/download/v0.3.1"), nil},
 		// As CI installs a release from before the host.
 		{"from GitHub, a pinned release the host lacks", func(m *machine) {
 			defaults(m)
 			m.host.drop("/v0.3.0/" + archiveName())
 			m.env["STRING_VERSION"] = "0.3.0"
-		}, "0.3.0", true, []string{"/v0.3.0/" + archiveName()}, files("/download/v0.3.0"), nil},
+		}, "0.3.0", true, files("/v0.3.0"), files("/download/v0.3.0"), nil},
 		// While a release is rehearsed.
 		{"GitHub's latest over a pre-release /stable names", func(m *machine) {
 			defaults(m)
@@ -727,6 +823,13 @@ func choices() []choice {
 			m.host.publish(m.t, "0.3.2-rc.1")
 			m.env["STRING_VERSION"] = "0.3.2-rc.1"
 		}, "0.3.2-rc.1", true, files("/v0.3.2-rc.1"), nil, nil},
+		// While one signing key replaces another, manifest.json.sig holds a line
+		// for each.
+		{"a release signed by a key it does not trust and by one it does", func(m *machine) {
+			manifest, _ := m.host.file("/v0.3.1/manifest.json")
+			good, _ := m.host.file("/v0.3.1/manifest.json.sig")
+			m.host.put("/v0.3.1/manifest.json.sig", append(signatureOf(manifest, otherKey), good...))
+		}, "0.3.1", false, append([]string{"/stable"}, files("/v0.3.1")...), nil, nil},
 		// How a rehearsal installs its release candidate through /stable.
 		{"a pre-release /stable names on the host STRING_DOWNLOAD_URL sets", func(m *machine) {
 			m.host.publish(m.t, "0.3.2-rc.1")
@@ -743,14 +846,14 @@ func choices() []choice {
 		{"from GitHub, a release the host refuses", func(m *machine) {
 			defaults(m)
 			m.host.answer("/v0.3.1/"+archiveName(), http.StatusForbidden)
-		}, "0.3.1", false, []string{"/stable", "/v0.3.1/" + archiveName()}, files("/download/v0.3.1"), func(m *machine) string {
+		}, "0.3.1", false, append([]string{"/stable"}, files("/v0.3.1")...), files("/download/v0.3.1"), func(m *machine) string {
 			return regexp.QuoteMeta("could not download "+m.host.url+"/v0.3.1/"+archiveName()+" (") + `.*\b403\b.*\)`
 		}},
-		{"from GitHub, a release that does not match the host's checksums.txt", func(m *machine) {
+		{"from GitHub, a release that does not match the host's signed manifest", func(m *machine) {
 			defaults(m)
 			m.host.put("/v0.3.1/"+archiveName(), releaseArchive(m.t, map[string][]byte{exe("string"): release(m.t, "0.3.1"), "README.md": []byte("# changed\n")}))
 		}, "0.3.1", false, append([]string{"/stable"}, files("/v0.3.1")...), files("/download/v0.3.1"), func(m *machine) string {
-			return regexp.QuoteMeta(m.host.url + "/v0.3.1/" + archiveName() + " does not match its checksums.txt")
+			return regexp.QuoteMeta(m.host.url + "/v0.3.1/" + archiveName() + " does not match its signed manifest.json")
 		}},
 	}
 }
@@ -830,7 +933,7 @@ func (m *machine) checkBothReasons(output string, said bool) {
 	if got, want := m.host.requested(), []string{"/stable"}; !slices.Equal(got, want) {
 		m.t.Errorf("requests to the host %v, want %v", got, want)
 	}
-	if got, want := m.github.requested(), []string{"/latest/download/" + archiveName()}; !slices.Equal(got, want) {
+	if got, want := m.github.requested(), []string{"/latest/download/manifest.json", "/latest/download/manifest.json.sig", "/latest/download/" + archiveName()}; !slices.Equal(got, want) {
 		m.t.Errorf("requests to GitHub %v, want %v", got, want)
 	}
 }
@@ -1053,7 +1156,7 @@ func TestInstallPs1InstallsTheLatestReleaseThroughIrmIex(t *testing.T) {
 			if got := versionAt(binary); got != "string 0.3.1" {
 				t.Errorf("%s reports %q", binary, got)
 			}
-			if got, want := m.host.requested(), []string{"/install.ps1", "/stable", "/v0.3.1/" + archiveName(), "/v0.3.1/checksums.txt"}; !slices.Equal(got, want) {
+			if got, want := m.host.requested(), []string{"/install.ps1", "/stable", "/v0.3.1/manifest.json", "/v0.3.1/manifest.json.sig", "/v0.3.1/" + archiveName()}; !slices.Equal(got, want) {
 				t.Errorf("requests %v, want %v", got, want)
 			}
 			// In front of what was there, which stays as it was, and as the
@@ -1248,4 +1351,180 @@ func TestInstallersAreASCII(t *testing.T) {
 			}
 		}
 	}
+}
+
+// releaseKeys are the public keys internal/release/keys.go trusts, exactly as
+// written there, which each installer must quote once as well.
+func releaseKeys(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("internal", "release", "keys.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`(?m)^var trustedKeys = "([^"]+)"$`).FindSubmatch(data)
+	if found == nil {
+		t.Fatal("internal/release/keys.go sets no trustedKeys")
+	}
+	keys, err := signing.ParseKeys(string(found[1]))
+	if err != nil || len(keys) == 0 {
+		t.Fatalf("internal/release/keys.go trusts %q: %v", found[1], err)
+	}
+	return string(found[1])
+}
+
+func TestInstallersTrustTheKeysReleasesAreSignedWith(t *testing.T) {
+	keys := releaseKeys(t)
+	for _, name := range []string{"install.sh", "install.ps1"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(data), `"`+keys+`"`) + strings.Count(string(data), `'`+keys+`'`); n != 1 {
+			t.Errorf("%s quotes the release keys %d times, want once", name, n)
+		}
+	}
+}
+
+// ed25519Perl is the perl program install.sh checks signatures with where
+// openssl cannot.
+func ed25519Perl(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(data), "\ned25519_pl='\n")
+	program, _, ok2 := strings.Cut(rest, "\n'\n")
+	if !ok || !ok2 {
+		t.Fatal("install.sh has no ed25519_pl")
+	}
+	return program
+}
+
+// The perl verifier agrees with Go's crypto/ed25519 on good signatures and on
+// each way a signature can be wrong, a non-canonical one included.
+func TestInstallShPerlVerifierAgreesWithGo(t *testing.T) {
+	skipUnlessUnix(t)
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("no perl here")
+	}
+	program := ed25519Perl(t)
+	dir := t.TempDir()
+	message := manifestOf("0.3.1", []byte("an archive"))
+	// L, the order of the base point.
+	order, _ := new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
+	type sample struct {
+		name      string
+		key       ed25519.PublicKey
+		message   []byte
+		signature []byte
+	}
+	var samples []sample
+	for i := range 3 {
+		seed := make([]byte, ed25519.SeedSize)
+		seed[0] = byte(i + 1)
+		key := ed25519.NewKeyFromSeed(seed)
+		public := key.Public().(ed25519.PublicKey)
+		signature := ed25519.Sign(key, message)
+		samples = append(samples, sample{fmt.Sprint("good ", i), public, message, signature})
+		flipped := slices.Clone(signature)
+		flipped[i*20] ^= 1
+		samples = append(samples, sample{fmt.Sprint("a changed signature ", i), public, message, flipped})
+		samples = append(samples, sample{fmt.Sprint("a changed message ", i), public, append(slices.Clone(message), ' '), signature})
+		// S + L passes the group equation; RFC 8032 and Go refuse it.
+		s := new(big.Int).SetBytes(reversed(signature[32:]))
+		s.Add(s, order)
+		malleable := append(slices.Clone(signature[:32]), reversed(s.FillBytes(make([]byte, 32)))...)
+		samples = append(samples, sample{fmt.Sprint("a non-canonical S ", i), public, message, malleable})
+	}
+	samples = append(samples, sample{"another key", otherKey.Public().(ed25519.PublicKey), message, ed25519.Sign(signingKey, message)})
+	for _, c := range samples {
+		t.Run(c.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "message"), c.message, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "signature"), []byte(base64.StdEncoding.EncodeToString(c.signature)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			output, err := exec.Command("perl", "-e", program, filepath.Join(dir, "message"), filepath.Join(dir, "signature"), base64.StdEncoding.EncodeToString(c.key)).Output()
+			var exit *exec.ExitError
+			if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+				t.Fatalf("perl failed: %v", err)
+			}
+			perlSays := err == nil && string(output) == "verified\n"
+			if goSays := ed25519.Verify(c.key, c.message, c.signature); perlSays != goSays {
+				t.Errorf("perl says %t, Go %t", perlSays, goSays)
+			}
+		})
+	}
+}
+
+func reversed(b []byte) []byte {
+	out := slices.Clone(b)
+	slices.Reverse(out)
+	return out
+}
+
+// verifierTools is a PATH on which each of names is a command that fails, as
+// on a machine without it, or with a build of it that cannot check Ed25519.
+func verifierTools(t *testing.T, names ...string) string {
+	t.Helper()
+	scripts := map[string]string{}
+	for _, name := range names {
+		scripts[name] = "exit 1"
+	}
+	return fakeTools(t, scripts) + ":" + os.Getenv("PATH")
+}
+
+func TestInstallShChecksTheSignatureWithWhatTheMachineHas(t *testing.T) {
+	skipUnlessUnix(t)
+	t.Run("perl where openssl cannot", func(t *testing.T) {
+		if _, err := exec.LookPath("perl"); err != nil {
+			t.Skip("no perl here")
+		}
+		m := newMachine(t)
+		if ok, output := m.installShWith(verifierTools(t, "openssl"), "--no-init"); !ok {
+			t.Fatalf("install.sh failed:\n%s", output)
+		}
+		m.host.put("/v0.3.1/manifest.json.sig", signatureOf(mustFile(t, m.host, "/v0.3.1/manifest.json"), otherKey))
+		if ok, output := m.installShWith(verifierTools(t, "openssl"), "--no-init"); ok || !mentions(output, "is not signed by a String release key") {
+			t.Errorf("install.sh succeeded (%t) or did not say why not:\n%s", ok, output)
+		}
+	})
+	t.Run("openssl without perl", func(t *testing.T) {
+		m := newMachine(t)
+		ok, output := m.installShWith(verifierTools(t, "perl"), "--no-init")
+		if !ok && mentions(output, "found neither") {
+			t.Skip("no openssl with Ed25519 here")
+		}
+		if !ok {
+			t.Fatalf("install.sh failed:\n%s", output)
+		}
+		m.host.put("/v0.3.1/manifest.json.sig", signatureOf(mustFile(t, m.host, "/v0.3.1/manifest.json"), otherKey))
+		if ok, output := m.installShWith(verifierTools(t, "perl"), "--no-init"); ok || !mentions(output, "is not signed by a String release key") {
+			t.Errorf("install.sh succeeded (%t) or did not say why not:\n%s", ok, output)
+		}
+	})
+	t.Run("neither", func(t *testing.T) {
+		m := newMachine(t)
+		binary := m.path(".local", "bin", "string")
+		m.place(binary, release(t, "0.3.0"))
+		ok, output := m.installShWith(verifierTools(t, "openssl", "perl"), "--no-init")
+		if ok || !mentions(output, "found neither") {
+			t.Errorf("install.sh succeeded (%t) or did not say why not:\n%s", ok, output)
+		}
+		if got := m.host.requested(); len(got) > 0 {
+			t.Errorf("requests %v before it knew it could check a signature", got)
+		}
+		m.checkUnchanged(binary)
+	})
+}
+
+func mustFile(t *testing.T, h *releaseHost, path string) []byte {
+	t.Helper()
+	body, ok := h.file(path)
+	if !ok {
+		t.Fatalf("the host has no %s", path)
+	}
+	return body
 }

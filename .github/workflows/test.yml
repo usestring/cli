@@ -61,28 +61,30 @@ jobs:
         shell: pwsh
         run: go test . -count=1 -v
       # The download host has no release from before 0.3.0 and answers 404 for
-      # 0.2.0's archive, so each installer gets 0.2.0 from the GitHub release
-      # instead, without a word, as it does whenever the host lacks a release.
-      # 0.2.0 has no string update, so registering it fails, and that must not
-      # show either. A home of their own, and no init, keep the runner's agents
-      # and accounts out of both. Windows PowerShell, with its older TLS
-      # defaults, runs the second.
-      - name: Fall back to the GitHub release with install.sh
+      # 0.2.0's files, so each installer turns to the GitHub release instead,
+      # without a word, as it does whenever the host lacks a release. 0.2.0 was
+      # published before releases were signed, so each must then refuse it and
+      # say why, leaving nothing installed. A home of their own, and no init,
+      # keep the runner's agents and accounts out of both. Windows PowerShell,
+      # with its older TLS defaults, runs the second.
+      - name: Refuse an unsigned release from GitHub with install.sh
         if: matrix.os == 'ubuntu-latest'
         run: |
           home="$RUNNER_TEMP/fallback"
           mkdir -p "$home"
-          HOME="$home" STRING_VERSION=0.2.0 sh install.sh --no-init 2>&1 | tee "$RUNNER_TEMP/fallback.log"
-          test "$("$home/.local/bin/string" --version)" = "string 0.2.0"
-          if grep -i 'unknown command' "$RUNNER_TEMP/fallback.log"; then
-            echo "::error::install.sh showed what string update --register printed on 0.2.0"
+          if HOME="$home" STRING_VERSION=0.2.0 sh install.sh --no-init >"$RUNNER_TEMP/fallback.log" 2>&1; then
+            cat "$RUNNER_TEMP/fallback.log"
+            echo "::error::install.sh installed 0.2.0, which has no signature"
             exit 1
           fi
+          cat "$RUNNER_TEMP/fallback.log"
+          grep -q 'github.com/usestring/cli/releases/download/v0.2.0 has no signed manifest.json' "$RUNNER_TEMP/fallback.log"
           if grep 'trying the GitHub release instead' "$RUNNER_TEMP/fallback.log"; then
             echo "::error::install.sh said why it turned to GitHub, which it should not when the host answers 404"
             exit 1
           fi
-      - name: Fall back to the GitHub release with install.ps1
+          test ! -e "$home/.local/bin/string"
+      - name: Refuse an unsigned release from GitHub with install.ps1
         if: matrix.os == 'windows-latest'
         shell: powershell
         run: |
@@ -92,12 +94,22 @@ jobs:
           $env:USERPROFILE = $throwaway
           $env:STRING_VERSION = '0.2.0'
           $env:STRING_NO_INIT = '1'
-          $output = Get-Content -Raw install.ps1 | Invoke-Expression *>&1 | Out-String
+          # Lines are kept as they come, since install.ps1 fails by throwing
+          # and a throw discards what Out-String has not yet returned.
+          $lines = New-Object System.Collections.Generic.List[string]
+          $failed = $false
+          try {
+            Get-Content -Raw install.ps1 | Invoke-Expression *>&1 | ForEach-Object { $lines.Add("$_") }
+          } catch {
+            $failed = $true
+            $lines.Add($_.Exception.Message)
+          }
+          $output = $lines -join "`n"
           $output
-          $version = & (Join-Path $throwaway '.local\bin\string.exe') --version
-          if ($version -ne 'string 0.2.0') { throw "string.exe reports $version" }
-          if ($output -match 'unknown command') { throw 'install.ps1 showed what string update --register printed on 0.2.0' }
+          if (-not $failed) { throw 'install.ps1 installed 0.2.0, which has no signature' }
+          if ($output -notmatch 'releases/download/v0\.2\.0 has no signed manifest\.json') { throw 'install.ps1 did not say the release has no signed manifest' }
           if ($output -match 'trying the GitHub release instead') { throw 'install.ps1 said why it turned to GitHub, which it should not when the host answers 404' }
+          if (Test-Path (Join-Path $throwaway '.local\bin\string.exe')) { throw 'install.ps1 left string.exe behind' }
       # A step has no terminal, so go test ./... skips the test that a real
       # terminal counts as one. script(1) runs the terminal tests in a terminal
       # of its own and records what they print, and this step fails unless that

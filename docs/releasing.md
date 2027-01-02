@@ -148,7 +148,7 @@ gh secret set RELEASE_SIGNING_KEY --env release --repo usestring/cli < "$keys/pr
 
 keygen refuses to write over a file, and prints the new key's public key and nothing else about it. Then:
 
-1. Open a pull request that sets the two public keys in `internal/release/keys.go`, the primary first: `var trustedKeys = "PRIMARY RECOVERY"`. Until it is merged, releases stop at check, before anything is built or published.
+1. Open a pull request that sets the two public keys in `internal/release/keys.go`, the primary first: `var trustedKeys = "PRIMARY RECOVERY"`, and the same string in `install.sh` and `install.ps1`, which check a release's signature before they install it. A test fails until all three match. Until it is merged, releases stop at check, before anything is built or published.
 2. Move both seed files into the company's secret store and delete them from the machine.
 
 ### Replacing the keys
@@ -162,7 +162,7 @@ A key change always replaces both keys: `keys.go` then holds the two new public 
    gh secret set RELEASE_SIGNING_KEY_PREVIOUS --env release --repo usestring/cli < old.seed
    ```
 
-3. Open the pull request with the two new public keys in `keys.go`. Releases stop at check until it is merged.
+3. Open the pull request with the two new public keys in `keys.go`, `install.sh` and `install.ps1`. Releases stop at check until it is merged. The installers on `main` trust only the new keys from then on, so the release with the new keys should follow soon after the merge; until then those installers refuse the current release, whose only signature is by an old key.
 4. Release as usual. sign writes two lines into `manifest.json.sig`: one with the new primary, which the new binaries trust, and one with the previous key, for the copies that trust only the old keys.
 5. Copies check once a day, but a machine can be off for weeks. Keep `RELEASE_SIGNING_KEY_PREVIOUS` for at least 90 days after the first release with the new keys reaches `/stable`. A copy that comes back after that must be installed again. Then delete the secret:
 
